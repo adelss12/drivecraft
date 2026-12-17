@@ -158,7 +158,6 @@
 	If you change it, the next sync fills the new folder. The old folder stays as it is.	إذا غيّرته، ستملأ المزامنة التالية المجلد الجديد. وسيبقى المجلد القديم كما هو.
 	If your iPhone asks for access to your iCloud data on the web, select "Allow" one time. Then wait: Apple can take a minute.	إذا طلب جهاز iPhone السماح بالوصول إلى بيانات iCloud على الويب، اختر "سماح" مرة واحدة، ثم انتظر: قد تستغرق Apple دقيقة.
 	In its settings, sign out, or unlink this computer.	في إعدادات التطبيق، سجّل الخروج أو ألغِ ربط هذا الكمبيوتر.
-	Included	مضمّن
 	Its first sync starts after you choose the folders for this computer.	تبدأ أول مزامنة بعد أن تختار المجلدات لهذا الكمبيوتر.
 	kDrive did not give the list of your drives: {error}	لم يعرض kDrive قائمة محركات الأقراص الخاصة بك: {error}
 	Keep the folder on this computer	الاحتفاظ بالمجلد على هذا الكمبيوتر
@@ -181,7 +180,6 @@
 	Nothing yet.	لا يوجد شيء بعد.
 	Once a day, DriveCraft asks GitHub for a new version. It sends no data about you. Homebrew, Scoop, Flatpak, and the AUR update DriveCraft themselves.	مرة واحدة يومياً، يتحقق DriveCraft من GitHub للبحث عن إصدار جديد دون إرسال أي بيانات عنك. يقوم كل من Homebrew وScoop وFlatpak وAUR بتحديث DriveCraft تلقائياً.
 	Only on this computer. This folder does not sync.	على هذا الكمبيوتر فقط. لا تتم مزامنة هذا المجلد.
-	Only online	على الإنترنت فقط
 	Open	فتح
 	Open DriveCraft	فتح DriveCraft
 	Open DriveCraft folder	فتح مجلد DriveCraft
@@ -233,10 +231,7 @@
 	Sync now	مزامنة الآن
 	Sync problem	مشكلة في المزامنة
 	Sync problem in {name}	مشكلة في المزامنة في {name}
-	Sync to this computer	مزامنة إلى هذا الكمبيوتر
-	Sync {name} to this computer	مزامنة {name} إلى هذا الكمبيوتر
 	Sync, appearance, and language, for all accounts.	المزامنة والمظهر واللغة لجميع الحسابات.
-	Synced	تمت المزامنة
 	Syncing {name}	جارٍ مزامنة {name}
 	Syncing {name} now	جارٍ مزامنة {name} الآن
 	Syncing · {status}	جارٍ المزامنة · {status}
@@ -330,6 +325,113 @@
 	{server} is not a Nextcloud server (HTTP {status})	{server} ليس خادم Nextcloud (HTTP {status})
 	{used} of {total}	{used} من {total}
 	{used} of {total} used on {provider}.	تم استخدام {used} من {total} على {provider}.
+	"{file}" is deleted online too.	حُذف "{file}" عبر الإنترنت أيضاً.
+	"{file}" is now "{target}" online too.	أصبح اسم "{file}" عبر الإنترنت أيضاً "{target}".
+	"{file}" is now on this computer.	أصبح "{file}" الآن على هذا الكمبيوتر.
+	"{file}" is only online, but a file with this name is on this computer. DriveCraft gives the local file a conflict name, and syncs it.	"{file}" موجود على الإنترنت فقط، لكن يوجد ملف بهذا الاسم على هذا الكمبيوتر. سيمنح DriveCraft الملف المحلي اسم تعارض، ثم يزامنه.
+	"{file}" stays on this computer, because DriveCraft cannot compare it with the online file: {error}	سيبقى "{file}" على هذا الكمبيوتر، لأن DriveCraft لا يستطيع مقارنته بالملف الموجود على الإنترنت: {error}
+	"{file}" stays on this computer, because its folder does not have files on demand. Set the folder to On demand first.	سيبقى "{file}" على هذا الكمبيوتر، لأن مجلده لا يستخدم الملفات عند الطلب. اضبط المجلد على "عند الطلب" أولاً.
+	"{folder}" is a folder. To download all its files, set it to On in DriveCraft.	"{folder}" مجلد. لتنزيل جميع ملفاته، اضبطه على "تشغيل" في DriveCraft.
+	A file with the original name is on this computer. Move it, then try again.	يوجد ملف بالاسم الأصلي على هذا الكمبيوتر. انقله، ثم حاول مرة أخرى.
+	A folder in this folder syncs. Set that folder to Off first.	يوجد مجلد داخل هذا المجلد قيد المزامنة. اضبط ذلك المجلد على "إيقاف" أولاً.
+	A parent folder has files on demand, so this folder has them too	المجلد الأصل يستخدم الملفات عند الطلب، لذا يستخدمها هذا المجلد أيضاً
+	API key	مفتاح API
+	Add the scope https://www.googleapis.com/auth/drive, and save.	أضف النطاق https://www.googleapis.com/auth/drive، ثم احفظ.
+	After the next sync, the files that are the same as online become placeholders again.	بعد المزامنة التالية، تعود الملفات المطابقة لنسختها على الإنترنت ملفاتٍ نائبة.
+	All files of the folder are on this computer.	جميع ملفات المجلد موجودة على هذا الكمبيوتر.
+	All versions stay, each with its own name.	تبقى جميع النسخ، ولكل نسخة اسمها الخاص.
+	Cannot delete the files online: {error}	تعذّر حذف الملفات عبر الإنترنت: {error}
+	Cannot delete {file} online: {error}	تعذّر حذف {file} عبر الإنترنت: {error}
+	Cannot download {file}: {error}	تعذّر تنزيل {file}: {error}
+	Cannot free the space of {file}: {error}	تعذّر تحرير مساحة {file}: {error}
+	Cannot free up space: {error}	تعذّر تحرير المساحة: {error}
+	Cannot keep the version of "{file}": {error}	تعذّر الاحتفاظ بنسخة "{file}": {error}
+	Cannot list "{folder}" online, so its placeholders stay as they are: {error}	تعذّر عرض محتويات "{folder}" عبر الإنترنت، لذا تبقى ملفاته النائبة كما هي: {error}
+	Cannot move {file} to {target} online, because {target} exists online.	تعذّر نقل {file} إلى {target} عبر الإنترنت، لأن {target} موجود عبر الإنترنت.
+	Cannot move {file} to {target} online: {error}	تعذّر نقل {file} إلى {target} عبر الإنترنت: {error}
+	Cannot open the folder selection: {error}	تعذّر فتح نافذة اختيار المجلد: {error}
+	Cannot open {file}: {error}	تعذّر فتح {file}: {error}
+	Cannot remove the placeholders of {folder}: {error}	تعذّرت إزالة الملفات النائبة في {folder}: {error}
+	Cannot update the placeholder of {path}: {error}	تعذّر تحديث الملف النائب لـ {path}: {error}
+	Changed {time}	عُدِّل في {time}
+	Choose the version to keep	اختر النسخة التي تريد الاحتفاظ بها
+	Client ID	معرّف العميل
+	Client secret	سر العميل
+	Close	إغلاق
+	Delete online	حذف عبر الإنترنت
+	Downloading "{file}"…	جارٍ تنزيل "{file}"…
+	DriveCraft did not sign out of "{name}". These folders are only on this computer, and the sign-out window did not show them: {folders}. Sign out again to see them.	لم يسجّل DriveCraft الخروج من "{name}". هذه المجلدات موجودة على هذا الكمبيوتر فقط، ولم تعرضها نافذة تسجيل الخروج: {folders}. سجّل الخروج مجدداً لرؤيتها.
+	DriveCraft does not know this placeholder. The next sync updates the placeholders.	لا يعرف DriveCraft هذا الملف النائب. ستحدّث المزامنة التالية الملفات النائبة.
+	DriveCraft keeps all versions of "{file}".	يحتفظ DriveCraft بجميع نسخ "{file}".
+	DriveCraft keeps one version of "{file}". The other versions are in the Trash. The next sync sends the change online.	يحتفظ DriveCraft بنسخة واحدة من "{file}". النسخ الأخرى في سلة المهملات. سترسل المزامنة التالية التغيير إلى الإنترنت.
+	DriveCraft keeps the client secret on this computer	يحتفظ DriveCraft بسر العميل على هذا الكمبيوتر
+	DriveCraft keeps the key on this computer	يحتفظ DriveCraft بالمفتاح على هذا الكمبيوتر
+	DriveCraft signs in with a Google app of your own. Make the app one time in Google Cloud, with these steps. Only you use the app, so Google does not review it.	يسجّل DriveCraft الدخول باستخدام تطبيق Google خاص بك. أنشئ التطبيق مرة واحدة في Google Cloud باتباع هذه الخطوات. أنت وحدك تستخدم التطبيق، لذا لا تراجعه Google.
+	DriveCraft syncs the filesystem of pixeldrain. It needs the Prepaid plan or a Pro subscription. Make an API key on the website of pixeldrain, then paste it here.	يزامن DriveCraft نظام ملفات pixeldrain. يتطلب ذلك الخطة المدفوعة مسبقاً (Prepaid) أو اشتراك Pro. أنشئ مفتاح API على موقع pixeldrain، ثم الصقه هنا.
+	Files in the root	الملفات في المجلد الجذر
+	Freeing up space…	جارٍ تحرير المساحة…
+	Frees space at next sync	ستُحرَّر المساحة في المزامنة التالية
+	From this computer	من هذا الكمبيوتر
+	From {provider}	من {provider}
+	How to make a Google app	كيفية إنشاء تطبيق Google
+	Keep all	الاحتفاظ بالكل
+	Keep online	الإبقاء على الإنترنت
+	Keep only online	الإبقاء على الإنترنت فقط
+	Keep the files of {name} only online	إبقاء ملفات {name} على الإنترنت فقط
+	Keep this version	الاحتفاظ بهذه النسخة
+	Make a new project in Google Cloud, for example "DriveCraft".	أنشئ مشروعاً جديداً في Google Cloud، مثل "DriveCraft".
+	Make an API key	إنشاء مفتاح API
+	Make an OAuth client of the type "Desktop app". Copy its client ID and its client secret.	أنشئ عميل OAuth من النوع "تطبيق كمبيوتر مكتبي (Desktop app)". انسخ معرّف العميل وسر العميل.
+	Off	إيقاف
+	On	تشغيل
+	On demand	عند الطلب
+	Open the page	فتح الصفحة
+	Paste them below, and click Sign in. Google shows that it did not verify the app: this is correct, because you made it. Click "Advanced", then the name of your app.	الصقهما أدناه، ثم انقر على "تسجيل الدخول". ستعرض Google أنها لم تتحقق من التطبيق: هذا صحيح، لأنك أنت من أنشأه. انقر على "متقدّم (Advanced)"، ثم على اسم تطبيقك.
+	Publish the app. If you do not publish it, Google ends the sign-in after 7 days.	انشر التطبيق. إذا لم تنشره، ستنهي Google تسجيل الدخول بعد 7 أيام.
+	Resolve conflicts	حلّ التعارضات
+	Select the new project at the top of the page. Then enable the Google Drive API.	اختر المشروع الجديد في أعلى الصفحة، ثم فعّل Google Drive API.
+	Start the Google Auth Platform. Type an app name and your email, and select "External" as the audience.	ابدأ Google Auth Platform. اكتب اسماً للتطبيق وبريدك الإلكتروني، واختر "خارجي (External)" كجمهور.
+	Sync only this account now	مزامنة هذا الحساب فقط الآن
+	Syncs only this account. The other accounts sync at the interval in Settings.	يزامن هذا الحساب فقط. تتم مزامنة الحسابات الأخرى وفق الفاصل الزمني المحدد في الإعدادات.
+	The API key does not work. The sync of this account waits until you sign in again with a new key.	مفتاح API لا يعمل. ستنتظر مزامنة هذا الحساب حتى تسجّل الدخول مجدداً بمفتاح جديد.
+	The API key of "{name}" does not work. Sign in again with a new key to continue the sync.	مفتاح API الخاص بـ "{name}" لا يعمل. سجّل الدخول مجدداً بمفتاح جديد لمواصلة المزامنة.
+	The client ID or the client secret is not valid.	معرّف العميل أو سر العميل غير صالح.
+	The file opens when the download is complete.	سيُفتح الملف عند اكتمال التنزيل.
+	The files are still online. Do you want to delete them online too? {provider} has no trash: you cannot get the files back.	الملفات لا تزال موجودة على الإنترنت. هل تريد حذفها عبر الإنترنت أيضاً؟ لا يحتوي {provider} على سلة مهملات: لن تتمكن من استعادة الملفات.
+	The files are still online. Do you want to delete them online too? {provider} keeps deleted files in its trash for some days.	الملفات لا تزال موجودة على الإنترنت. هل تريد حذفها عبر الإنترنت أيضاً؟ يحتفظ {provider} بالملفات المحذوفة في سلة المهملات لبضعة أيام.
+	The files in the root of the account sync to this computer.	تتم مزامنة الملفات الموجودة في المجلد الجذر للحساب مع هذا الكمبيوتر.
+	The files show as placeholders. A file downloads when you open its placeholder.	تظهر الملفات كملفات نائبة. يُنزَّل الملف عند فتح ملفه النائب.
+	The files stay online. Their placeholders come back at the next sync.	تبقى الملفات على الإنترنت. ستعود ملفاتها النائبة في المزامنة التالية.
+	The folder is not on this computer.	المجلد غير موجود على هذا الكمبيوتر.
+	The placeholders come back at the next sync.	ستعود الملفات النائبة في المزامنة التالية.
+	The server {server} does not give the correct hashes of its files. DriveCraft compares only sizes and modification times.	لا يقدّم الخادم {server} قيم التجزئة الصحيحة لملفاته. سيقارن DriveCraft الأحجام وأوقات التعديل فقط.
+	The sync starts after the sync that runs now.	تبدأ المزامنة بعد انتهاء المزامنة الجارية الآن.
+	These files changed on this computer and in {provider} between two syncs. DriveCraft moves the other versions to the Trash, and the next sync deletes them online.	تغيّرت هذه الملفات على هذا الكمبيوتر وفي {provider} بين مزامنتين. سينقل DriveCraft النسخ الأخرى إلى سلة المهملات، وستحذفها المزامنة التالية عبر الإنترنت.
+	These files changed on this computer and online. DriveCraft kept all versions until you choose one.	تغيّرت هذه الملفات على هذا الكمبيوتر وعلى الإنترنت. احتفظ DriveCraft بجميع النسخ حتى تختار إحداها.
+	This API key is of the pixeldrain user "{user}", not of "{old}". Sign in again with a key of "{old}". To sync the files of "{user}", add a new account.	مفتاح API هذا يخص مستخدم pixeldrain "{user}"، وليس "{old}". سجّل الدخول مجدداً بمفتاح يخص "{old}". لمزامنة ملفات "{user}"، أضف حساباً جديداً.
+	This version is not on this computer any more.	لم تعد هذه النسخة موجودة على هذا الكمبيوتر.
+	To use a different Google app, type its client ID and client secret. To keep your Google app, leave both fields empty.	لاستخدام تطبيق Google آخر، اكتب معرّف العميل وسر العميل الخاصين به. للاحتفاظ بتطبيق Google الحالي، اترك الحقلين فارغين.
+	Type a new API key.	اكتب مفتاح API جديداً.
+	Type the API key.	اكتب مفتاح API.
+	Version	النسخة
+	You can select this after the next sync.	يمكنك اختيار هذا بعد المزامنة التالية.
+	cannot read the list of the files that are only online	تعذّرت قراءة قائمة الملفات الموجودة على الإنترنت فقط
+	no connection to pixeldrain	لا يوجد اتصال بـ pixeldrain
+	no connection to pixeldrain: {error}	لا يوجد اتصال بـ pixeldrain: {error}
+	pixeldrain did not give the user of this API key: {error}	لم يُرجع pixeldrain مستخدم مفتاح API هذا: {error}
+	pixeldrain does not accept this API key	لا يقبل pixeldrain مفتاح API هذا
+	pixeldrain does not give access to the filesystem. The filesystem needs the Prepaid plan or a Pro subscription	لا يتيح pixeldrain الوصول إلى نظام الملفات. يتطلب نظام الملفات الخطة المدفوعة مسبقاً (Prepaid) أو اشتراك Pro
+	rclone needs the client ID and the client secret each time it renews the sign-in. They stay in the rclone file of DriveCraft, and only your user account can read it. DriveCraft has no server, so nothing goes to DriveCraft.	يحتاج rclone إلى معرّف العميل وسر العميل في كل مرة يجدّد فيها تسجيل الدخول. يبقيان في ملف rclone الخاص بـ DriveCraft، ولا يمكن قراءته إلا من خلال حساب المستخدم الخاص بك. لا يمتلك DriveCraft أي خادم، لذا لا يُرسل أي شيء إلى DriveCraft.
+	the provider gave no modification time	لم يقدّم المزود وقت التعديل
+	the provider has no hash and no modification time for this file, so DriveCraft cannot compare it	لا يملك المزود قيمة تجزئة ولا وقت تعديل لهذا الملف، لذا لا يستطيع DriveCraft مقارنته
+	this file is not in the folder of an account	هذا الملف ليس في مجلد أي حساب
+	this is not a placeholder of DriveCraft	هذا ليس ملفاً نائباً من DriveCraft
+	{done} of {total}	{done} من {total}
+	{name}: {state}	{name}: {state}
+	{provider} does not let DriveCraft read "{folder}" (for example, the Personal Vault). DriveCraft does not sync this folder.	لا يسمح {provider} لـ DriveCraft بقراءة "{folder}" (مثل الخزنة الشخصية). لن يزامن DriveCraft هذا المجلد.
+	{provider} does not let DriveCraft read "{folder}", so the sync stops. The folder on this computer has files. To stop the sync of this folder, move the files to a different folder.	لا يسمح {provider} لـ DriveCraft بقراءة "{folder}"، لذا تتوقف المزامنة. يحتوي المجلد على هذا الكمبيوتر على ملفات. لإيقاف مزامنة هذا المجلد، انقل الملفات إلى مجلد آخر.
+	{provider} does not use an API key.	لا يستخدم {provider} مفتاح API.
+	{provider} has no sign-in session, so rclone needs the API key for each sync. It stays in the rclone file of DriveCraft, and only your user account can read it. DriveCraft has no server, so nothing goes to DriveCraft.	لا يحتوي {provider} على جلسة تسجيل دخول، لذا يحتاج rclone إلى مفتاح API في كل مزامنة. يبقى المفتاح في ملف rclone الخاص بـ DriveCraft، ولا يمكن قراءته إلا من خلال حساب المستخدم الخاص بك. لا يمتلك DriveCraft أي خادم، لذا لا يُرسل أي شيء إلى DriveCraft.
 heading	Sync	المزامنة
 @plural	All {n} account is in sync.|All {n} accounts are in sync.	جميع الحسابات ({n}) متزامنة.|حساب واحد ({n}) متزامن.|الحسابان ({n}) متزامنان.|جميع الحسابات الـ {n} متزامنة.|جميع الـ {n} حساباً متزامنة.|جميع الـ {n} حساب متزامنة.
 @plural	DriveCraft moved the file lists of the sync ({n} file) into its own folder {folder}.|DriveCraft moved the file lists of the sync ({n} files) into its own folder {folder}.	نقل DriveCraft قوائم ملفات المزامنة ({n} ملف) إلى مجلده الخاص {folder}.|نقل DriveCraft قوائم ملفات المزامنة ({n} ملف) إلى مجلده الخاص {folder}.|نقل DriveCraft قوائم ملفات المزامنة ({n} ملفين) إلى مجلده الخاص {folder}.|نقل DriveCraft قوائم ملفات المزامنة ({n} ملفات) إلى مجلده الخاص {folder}.|نقل DriveCraft قوائم ملفات المزامنة ({n} ملفاً) إلى مجلده الخاص {folder}.|نقل DriveCraft قوائم ملفات المزامنة ({n} ملف) إلى مجلده الخاص {folder}.
@@ -340,6 +442,14 @@ heading	Sync	المزامنة
 @plural	{n} file is blocked now.|{n} files are blocked now.	{n} ملف محظور الآن.|{n} ملف محظور الآن.|{n} ملفان محظوران الآن.|{n} ملفات محظورة الآن.|{n} ملفاً محظوراً الآن.|{n} ملف محظور الآن.
 @plural	{n} more file changed.|{n} more files changed.	تغيّر {n} ملف إضافي.|تغيّر {n} ملف إضافي.|تغيّر {n} ملفان إضافيان.|تغيّرت {n} ملفات إضافية.|تغيّر {n} ملفاً إضافياً.|تغيّر {n} ملف إضافي.
 @plural	{n} new folder in {name}|{n} new folders in {name}	{n} مجلد جديد في {name}|{n} مجلد جديد في {name}|{n} مجلدان جديدان في {name}|{n} مجلدات جديدة في {name}|{n} مجلداً جديداً في {name}|{n} مجلد جديد في {name}
+@plural	Downloading {n} file|Downloading {n} files	جارٍ تنزيل {n} ملف|جارٍ تنزيل {n} ملف|جارٍ تنزيل {n} ملفين|جارٍ تنزيل {n} ملفات|جارٍ تنزيل {n} ملفاً|جارٍ تنزيل {n} ملف
+@plural	Freeing up space: {done} of {n} file|Freeing up space: {done} of {n} files	جارٍ تحرير المساحة: {done} من {n} ملف|جارٍ تحرير المساحة: {done} من {n} ملف|جارٍ تحرير المساحة: {done} من {n} ملفين|جارٍ تحرير المساحة: {done} من {n} ملفات|جارٍ تحرير المساحة: {done} من {n} ملفاً|جارٍ تحرير المساحة: {done} من {n} ملف
+@plural	The space of {n} file is free. The file is only online now.|The space of {n} files is free. The files are only online now.	تم تحرير مساحة {n} ملف. الملفات الآن على الإنترنت فقط.|تم تحرير مساحة {n} ملف. الملف الآن على الإنترنت فقط.|تم تحرير مساحة {n} ملفين. الملفان الآن على الإنترنت فقط.|تم تحرير مساحة {n} ملفات. الملفات الآن على الإنترنت فقط.|تم تحرير مساحة {n} ملفاً. الملفات الآن على الإنترنت فقط.|تم تحرير مساحة {n} ملف. الملفات الآن على الإنترنت فقط.
+@plural	You deleted {n} placeholder. DriveCraft asks before it deletes the file online.|You deleted {n} placeholders. DriveCraft asks before it deletes the files online.	حذفتَ {n} ملف نائب. سيسألك DriveCraft قبل حذف الملفات عبر الإنترنت.|حذفتَ {n} ملف نائب. سيسألك DriveCraft قبل حذف الملف عبر الإنترنت.|حذفتَ {n} ملفين نائبين. سيسألك DriveCraft قبل حذف الملفين عبر الإنترنت.|حذفتَ {n} ملفات نائبة. سيسألك DriveCraft قبل حذف الملفات عبر الإنترنت.|حذفتَ {n} ملفاً نائباً. سيسألك DriveCraft قبل حذف الملفات عبر الإنترنت.|حذفتَ {n} ملف نائب. سيسألك DriveCraft قبل حذف الملفات عبر الإنترنت.
+@plural	and {n} more|and {n} more	و{n} أخرى|و{n} آخر|و{n} آخران|و{n} أخرى|و{n} أخرى|و{n} أخرى
+@plural	{n} conflict in {name}|{n} conflicts in {name}	{n} تعارض في {name}|{n} تعارض في {name}|{n} تعارضان في {name}|{n} تعارضات في {name}|{n} تعارضاً في {name}|{n} تعارض في {name}
+@plural	{n} file stays on this computer, because it is not the same as the online file.|{n} files stay on this computer, because they are not the same as the online files.	سيبقى {n} ملف على هذا الكمبيوتر، لأنها لا تطابق الملفات الموجودة على الإنترنت.|سيبقى {n} ملف على هذا الكمبيوتر، لأنه لا يطابق الملف الموجود على الإنترنت.|سيبقى {n} ملفان على هذا الكمبيوتر، لأنهما لا يطابقان الملفين الموجودين على الإنترنت.|ستبقى {n} ملفات على هذا الكمبيوتر، لأنها لا تطابق الملفات الموجودة على الإنترنت.|سيبقى {n} ملفاً على هذا الكمبيوتر، لأنها لا تطابق الملفات الموجودة على الإنترنت.|سيبقى {n} ملف على هذا الكمبيوتر، لأنها لا تطابق الملفات الموجودة على الإنترنت.
+@plural	{n} placeholder deleted in {name}|{n} placeholders deleted in {name}	حُذف {n} ملف نائب في {name}|حُذف {n} ملف نائب في {name}|حُذف {n} ملفان نائبان في {name}|حُذفت {n} ملفات نائبة في {name}|حُذف {n} ملفاً نائباً في {name}|حُذف {n} ملف نائب في {name}
 unit	{n} B	{n} بايت
 unit	{n} GB	{n} ج.ب
 unit	{n} KB	{n} ك.ب
