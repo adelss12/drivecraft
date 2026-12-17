@@ -17,12 +17,14 @@
 	A different account syncs {folder}. Each account needs a folder of its own, and one folder must not be inside the other.	Outra conta sincroniza {folder}. Cada conta precisa de uma pasta própria, e uma pasta não pode ficar dentro da outra.
 	A different cloud app syncs {folder}. Two apps must not sync the same folder. Select a different folder, or sign out of the other app first.	Outro programa de nuvem sincroniza {folder}. Dois programas não podem sincronizar a mesma pasta. Selecione outra pasta, ou primeiro termine a sessão no outro programa.
 	A parent folder syncs, so this folder syncs too	Uma pasta superior sincroniza, por isso esta pasta também sincroniza
+	API key	Chave de API
 	Access key ID	ID da chave de acesso
 	Account	Conta
 	Accounts	Contas
 	Accounts on this computer	Contas neste computador
 	Activity	Atividade
 	Add account	Adicionar conta
+	Add the scope https://www.googleapis.com/auth/drive, and save.	Adicione o escopo https://www.googleapis.com/auth/drive e salve.
 	An open source client for OneDrive, Dropbox, Box, and more.\nSign in to your first account to start.	Um cliente de código aberto para OneDrive, Dropbox, Box e outros.\nInicie sessão na sua primeira conta para começar.
 	Answer	Resposta
 	Answer the question	Responda à pergunta
@@ -33,6 +35,7 @@
 	Bucket, and a folder in it if you want	Bucket e, se quiser, uma pasta dentro dele
 	Cancel	Cancelar
 	Cannot change the start at login: {error}	Não é possível alterar a abertura ao iniciar sessão: {error}
+	Cannot open the folder selection: {error}	Não é possível abrir a escolha da pasta: {error}
 	Cannot connect the account. Check the server address, the region, and the bucket.	Não é possível conectar a conta. Verifique o endereço do servidor, a região e o bucket.
 	Cannot connect the account. The folder on the server is not valid.	Não é possível conectar a conta. A pasta no servidor não é válida.
 	Cannot connect the account. The server address is not valid.	Não é possível conectar a conta. O endereço do servidor não é válido.
@@ -42,18 +45,43 @@
 	Cannot copy "{file}": {reason}	Não é possível copiar "{file}": {reason}
 	Cannot limit the access to the rclone file {file}: {error}	Não é possível limitar o acesso ao arquivo do rclone {file}: {error}
 	Cannot restore the old keys: {error}	Não é possível restaurar as chaves antigas: {error}
+	Client ID	ID do cliente
+	Client secret	Chave secreta do cliente
+	DriveCraft keeps the client secret on this computer	O DriveCraft guarda a chave secreta do cliente neste computador
+	DriveCraft keeps the key on this computer	O DriveCraft guarda a chave neste computador
 	DriveCraft keeps the keys on this computer	O DriveCraft guarda as chaves neste computador
+	DriveCraft signs in with a Google app of your own. Make the app one time in Google Cloud, with these steps. Only you use the app, so Google does not review it.	O DriveCraft faz login com um app do Google que é seu. Crie o app uma vez no Google Cloud, com estas etapas. Só você usa o app, então o Google não o revisa.
 	DriveCraft syncs only this folder. If the folder does not exist, DriveCraft makes it. Type a folder in your home folder, for example Documents, or a full path that starts with /.	O DriveCraft sincroniza somente esta pasta. Se a pasta não existir, o DriveCraft a cria. Digite uma pasta da sua pasta pessoal, por exemplo Documents, ou um caminho completo que começa com /.
+	DriveCraft syncs the filesystem of pixeldrain. It needs the Prepaid plan or a Pro subscription. Make an API key on the website of pixeldrain, then paste it here.	O DriveCraft sincroniza o sistema de arquivos do pixeldrain. Ele precisa do plano Prepaid ou de uma assinatura Pro. Crie uma chave de API no site do pixeldrain e cole-a aqui.
 	Folder on the server	Pasta no servidor
+	How to make a Google app	Como criar um app do Google
+	Make a new project in Google Cloud, for example "DriveCraft".	Crie um novo projeto no Google Cloud, por exemplo "DriveCraft".
+	Make an API key	Criar uma chave de API
+	Make an OAuth client of the type "Desktop app". Copy its client ID and its client secret.	Crie um cliente OAuth do tipo "App para computador". Copie o ID do cliente e a chave secreta do cliente.
+	Open the page	Abrir a página
+	Paste them below, and click Sign in. Google shows that it did not verify the app: this is correct, because you made it. Click "Advanced", then the name of your app.	Cole-os abaixo e clique em Iniciar sessão. O Google mostra que não verificou o app: isso está correto, porque você o criou. Clique em "Avançado" e depois no nome do seu app.
+	Publish the app. If you do not publish it, Google ends the sign-in after 7 days.	Publique o app. Se você não publicar, o Google encerra o login depois de 7 dias.
 	Region (only if your provider needs it)	Região (só se o seu provedor precisar)
 	S3 has no sign-in session, so rclone needs the keys for each sync. They stay in the rclone file of DriveCraft, and only your user account can read it. DriveCraft has no server, so nothing goes to DriveCraft.	O S3 não tem sessão de login, então o rclone precisa das chaves em cada sincronização. Elas ficam no arquivo do rclone do DriveCraft, e só a sua conta de usuário pode lê-lo. O DriveCraft não tem servidor, então nada vai para o DriveCraft.
 	Secret access key	Chave de acesso secreta
+	Select the new project at the top of the page. Then enable the Google Drive API.	Selecione o novo projeto no topo da página. Depois ative a API do Google Drive.
+	Start the Google Auth Platform. Type an app name and your email, and select "External" as the audience.	Inicie o Google Auth Platform. Digite um nome para o app e o seu e-mail, e selecione "Externo" como público-alvo.
+	Sync only this account now	Sincronizar agora só esta conta
+	Syncs only this account. The other accounts sync at the interval in Settings.	Sincroniza só esta conta. As outras contas sincronizam no intervalo de Configurações.
+	The API key does not work. The sync of this account waits until you sign in again with a new key.	A chave de API não funciona. A sincronização desta conta aguarda até você iniciar sessão novamente com uma nova chave.
+	The API key of "{name}" does not work. Sign in again with a new key to continue the sync.	A chave de API de "{name}" não funciona. Inicie sessão novamente com uma nova chave para continuar a sincronização.
 	The access key does not work. The sync of this account waits until you sign in again with a new key.	A chave de acesso não funciona. A sincronização desta conta aguarda até você iniciar sessão novamente com uma nova chave.
 	The access key of "{name}" does not work. Sign in again with a new key to continue the sync.	A chave de acesso de "{name}" não funciona. Inicie sessão novamente com uma nova chave para continuar a sincronização.
+	The client ID or the client secret is not valid.	O ID do cliente ou a chave secreta do cliente não é válido.
 	The server does not accept the key of this computer. The sync of this account waits until you sign in again.	O servidor não aceita a chave deste computador. A sincronização desta conta aguarda até você iniciar sessão novamente.
 	The server of "{name}" does not accept the key of this computer. Sign in again to continue the sync.	O servidor de "{name}" não aceita a chave deste computador. Inicie sessão novamente para continuar a sincronização.
+	The sync starts after the sync that runs now.	A sincronização começa depois da sincronização em andamento.
+	This API key is of the pixeldrain user "{user}", not of "{old}". Sign in again with a key of "{old}". To sync the files of "{user}", add a new account.	Esta chave de API é do usuário do pixeldrain "{user}", não de "{old}". Inicie sessão novamente com uma chave de "{old}". Para sincronizar os arquivos de "{user}", adicione uma nova conta.
 	This value is not valid.	Este valor não é válido.
+	To use a different Google app, type its client ID and client secret. To keep your Google app, leave both fields empty.	Para usar outro app do Google, digite o ID do cliente e a chave secreta do cliente dele. Para manter o seu app do Google, deixe os dois campos vazios.
+	Type a new API key.	Digite uma nova chave de API.
 	Type a new access key. The server and the bucket stay the same.	Digite uma nova chave de acesso. O servidor e o bucket continuam os mesmos.
+	Type the API key.	Digite a chave de API.
 	Type the access key ID and the secret access key.	Digite o ID da chave de acesso e a chave de acesso secreta.
 	Use storage that works with the S3 protocol, for example Amazon S3, Cloudflare R2, Backblaze B2, Wasabi, Hetzner, or MinIO. The bucket must exist: DriveCraft does not make buckets.	Use um armazenamento compatível com o protocolo S3, por exemplo Amazon S3, Cloudflare R2, Backblaze B2, Wasabi, Hetzner ou MinIO. O bucket precisa existir: o DriveCraft não cria buckets.
 	another program changes .ssh/authorized_keys on the server now. Try again later.	outro programa está alterando .ssh/authorized_keys no servidor. Tente novamente mais tarde.
@@ -120,12 +148,19 @@
 	DriveCraft signs in with a key	O DriveCraft inicia sessão com uma chave
 	The address of your SFTP server, for example sftp.example.com. Add the port if it is not 22, for example sftp.example.com:2222.	O endereço do seu servidor SFTP, por exemplo sftp.example.com. Adicione a porta se ela não for 22, por exemplo sftp.example.com:2222.
 	The key of the server {server} is {fingerprint}. DriveCraft refuses a different key later.	A chave do servidor {server} é {fingerprint}. Depois, o DriveCraft recusa uma chave diferente.
+	The server {server} does not give the correct hashes of its files. DriveCraft compares only sizes and modification times.	O servidor {server} não fornece os hashes corretos dos seus arquivos. O DriveCraft compara apenas tamanhos e datas de modificação.
 	The server must accept a sign-in with a password and with an SSH key.	O servidor precisa aceitar o início de sessão com senha e com chave SSH.
 	User name	Nome de usuário
 	cannot make an SSH key	não é possível criar uma chave SSH
 	cannot read .ssh/authorized_keys of the server	não é possível ler .ssh/authorized_keys do servidor
+	no connection to pixeldrain	sem conexão com o pixeldrain
+	no connection to pixeldrain: {error}	sem conexão com o pixeldrain: {error}
 	on the server, .ssh/authorized_keys is a folder	no servidor, .ssh/authorized_keys é uma pasta
+	pixeldrain did not give the user of this API key: {error}	o pixeldrain não informou o usuário desta chave de API: {error}
+	pixeldrain does not accept this API key	o pixeldrain não aceita esta chave de API
+	pixeldrain does not give access to the filesystem. The filesystem needs the Prepaid plan or a Pro subscription	o pixeldrain não dá acesso ao sistema de arquivos. O sistema de arquivos precisa do plano Prepaid ou de uma assinatura Pro
 	rclone did not keep the key of the server	o rclone não guardou a chave do servidor
+	rclone needs the client ID and the client secret each time it renews the sign-in. They stay in the rclone file of DriveCraft, and only your user account can read it. DriveCraft has no server, so nothing goes to DriveCraft.	O rclone precisa do ID do cliente e da chave secreta do cliente cada vez que renova o login. Eles ficam no arquivo do rclone do DriveCraft, e só a sua conta de usuário pode lê-lo. O DriveCraft não tem servidor, então nada vai para o DriveCraft.
 	the folder on the server is a home folder or a .ssh folder. Type another folder.	a pasta no servidor é uma pasta pessoal ou uma pasta .ssh. Digite outra pasta.
 	the server did not accept the key of this computer. Make sure that the server allows SSH keys.	o servidor não aceitou a chave deste computador. Verifique se o servidor permite chaves SSH.
 	the server did not accept the user name or the password	o servidor não aceitou o nome de usuário ou a senha
@@ -159,7 +194,6 @@
 	If you change it, the next sync fills the new folder. The old folder stays as it is.	Se alterar a pasta, a próxima sincronização preenche a pasta nova. A pasta antiga fica como está.
 	If your iPhone asks for access to your iCloud data on the web, select "Allow" one time. Then wait: Apple can take a minute.	Se o seu iPhone pedir acesso aos seus dados do iCloud na web, selecione "Permitir" uma vez. Depois aguarde: a Apple pode demorar um minuto.
 	In its settings, sign out, or unlink this computer.	Nas configurações do programa, termine a sessão ou desvincule este computador.
-	Included	Incluída
 	Its first sync starts after you choose the folders for this computer.	A primeira sincronização começa depois de escolher as pastas para este computador.
 	kDrive did not give the list of your drives: {error}	o kDrive não deu a lista das suas unidades: {error}
 	Keep the folder on this computer	Manter a pasta neste computador
@@ -182,7 +216,6 @@
 	Nothing yet.	Nada ainda.
 	Once a day, DriveCraft asks GitHub for a new version. It sends no data about you. Homebrew, Scoop, Flatpak, and the AUR update DriveCraft themselves.	Uma vez por dia, o DriveCraft pergunta ao GitHub se há uma versão nova. Não envia nenhum dado pessoal. O Homebrew, o Scoop, o Flatpak e o AUR atualizam o DriveCraft por conta própria.
 	Only on this computer. This folder does not sync.	Só neste computador. Esta pasta não sincroniza.
-	Only online	Só online
 	Open	Abrir
 	Open DriveCraft	Abrir o DriveCraft
 	Open DriveCraft folder	Abrir a pasta DriveCraft
@@ -234,10 +267,7 @@
 	Sync now	Sincronizar agora
 	Sync problem	Problema de sincronização
 	Sync problem in {name}	Problema de sincronização em {name}
-	Sync to this computer	Sincronizar com este computador
-	Sync {name} to this computer	Sincronizar {name} com este computador
 	Sync, appearance, and language, for all accounts.	Sincronização, aparência e idioma, para todas as contas.
-	Synced	Sincronizada
 	Syncing {name}	Sincronizando {name}
 	Syncing {name} now	Sincronizando {name} agora
 	Syncing · {status}	Sincronizando · {status}
@@ -324,10 +354,12 @@
 	{provider} does not let DriveCraft read "{folder}", so the sync stops. The folder on this computer has files. To stop the sync of this folder, move the files to a different folder.	{provider} não permite que o DriveCraft leia "{folder}", então a sincronização para. A pasta neste computador contém arquivos. Para parar a sincronização desta pasta, mova os arquivos para outra pasta.
 	{provider} does not report the storage use.	{provider} não informa o uso do armazenamento.
 	{provider} does not use a password.	{provider} não usa senha.
+	{provider} does not use an API key.	{provider} não usa chave de API.
 	{provider} does not use an access key.	{provider} não usa chave de acesso.
 	{provider} ended the sign-in of "{name}". Sign in again to continue the sync.	{provider} encerrou a sessão de "{name}". Inicie sessão novamente para continuar a sincronização.
 	{provider} ended the sign-in. DriveCraft does not sync this account until you sign in again.	{provider} encerrou a sessão. O DriveCraft não sincroniza esta conta até iniciar sessão novamente.
 	{provider} ended the sign-in. The sync of this account waits until you sign in again.	{provider} encerrou a sessão. A sincronização desta conta aguarda um novo início de sessão.
+	{provider} has no sign-in session, so rclone needs the API key for each sync. It stays in the rclone file of DriveCraft, and only your user account can read it. DriveCraft has no server, so nothing goes to DriveCraft.	{provider} não tem sessão de login, então o rclone precisa da chave de API em cada sincronização. Ela fica no arquivo do rclone do DriveCraft, e só a sua conta de usuário pode lê-lo. O DriveCraft não tem servidor, então nada vai para o DriveCraft.
 	{provider} keeps no modification times. When a file is different on this computer and online, the copy on this computer wins.	{provider} não armazena as datas de modificação. Quando um arquivo é diferente neste computador e online, a cópia deste computador prevalece.
 	{server} is not a Nextcloud server	{server} não é um servidor Nextcloud
 	{server} is not a Nextcloud server (HTTP {status})	{server} não é um servidor Nextcloud (HTTP {status})
@@ -348,3 +380,78 @@ unit	{n} GB	{n} GB
 unit	{n} KB	{n} KB
 unit	{n} MB	{n} MB
 unit	{n} TB	{n} TB
+	"{file}" is now on this computer.	"{file}" agora está neste computador.
+	"{file}" is only online, but a file with this name is on this computer. DriveCraft gives the local file a conflict name, and syncs it.	"{file}" está só online, mas há um arquivo com este nome neste computador. O DriveCraft dá ao arquivo local um nome de conflito e o sincroniza.
+	Cannot list "{folder}" online, so its placeholders stay as they are: {error}	Não é possível listar "{folder}" online, por isso os espaços reservados continuam como estão: {error}
+	Cannot open {file}: {error}	Não é possível abrir {file}: {error}
+	Cannot remove the placeholders of {folder}: {error}	Não é possível remover os espaços reservados de {folder}: {error}
+	Cannot update the placeholder of {path}: {error}	Não é possível atualizar o espaço reservado de {path}: {error}
+	DriveCraft does not know this placeholder. The next sync updates the placeholders.	O DriveCraft não conhece este espaço reservado. A próxima sincronização atualiza os espaços reservados.
+	cannot read the list of the files that are only online	não é possível ler a lista dos arquivos que estão só online
+	this file is not in the folder of an account	este arquivo não está na pasta de uma conta
+	this is not a placeholder of DriveCraft	isto não é um espaço reservado do DriveCraft
+	On demand	Sob demanda
+	A parent folder has files on demand, so this folder has them too	Uma pasta superior tem arquivos sob demanda, por isso esta pasta também
+	The files show as placeholders. A file downloads when you open its placeholder.	Os arquivos aparecem como espaços reservados. Um arquivo é baixado quando você abre o espaço reservado dele.
+	"{file}" is deleted online too.	"{file}" também foi excluído online.
+	"{file}" is now "{target}" online too.	"{file}" agora também é "{target}" online.
+	"{file}" stays on this computer, because DriveCraft cannot compare it with the online file: {error}	"{file}" fica neste computador, porque o DriveCraft não consegue compará-lo com o arquivo online: {error}
+	After the next sync, the files that are the same as online become placeholders again.	Depois da próxima sincronização, os arquivos iguais aos online voltam a ser espaços reservados.
+	All files of the folder are on this computer.	Todos os arquivos da pasta estão neste computador.
+	Cannot delete the files online: {error}	Não é possível excluir os arquivos online: {error}
+	Cannot delete {file} online: {error}	Não é possível excluir {file} online: {error}
+	Cannot download {file}: {error}	Não é possível baixar {file}: {error}
+	Cannot free the space of {file}: {error}	Não é possível liberar o espaço de {file}: {error}
+	Cannot free up space: {error}	Não é possível liberar espaço: {error}
+	Cannot move {file} to {target} online, because {target} exists online.	Não é possível mover {file} para {target} online, porque {target} existe online.
+	Cannot move {file} to {target} online: {error}	Não é possível mover {file} para {target} online: {error}
+	Delete online	Excluir online
+	Downloading "{file}"…	Baixando "{file}"…
+	Keep online	Manter online
+	The files are still online. Do you want to delete them online too? {provider} has no trash: you cannot get the files back.	Os arquivos ainda estão online. Quer excluí-los também online? {provider} não tem lixeira: não é possível recuperar os arquivos.
+	The files are still online. Do you want to delete them online too? {provider} keeps deleted files in its trash for some days.	Os arquivos ainda estão online. Quer excluí-los também online? {provider} guarda os arquivos excluídos na lixeira por alguns dias.
+	The files stay online. Their placeholders come back at the next sync.	Os arquivos ficam online. Os espaços reservados voltam na próxima sincronização.
+	The folder is not on this computer.	A pasta não está neste computador.
+	The placeholders come back at the next sync.	Os espaços reservados voltam na próxima sincronização.
+	the provider gave no modification time	o provedor não deu uma data de modificação
+	the provider has no hash and no modification time for this file, so DriveCraft cannot compare it	o provedor não tem hash nem data de modificação para este arquivo, por isso o DriveCraft não consegue compará-lo
+@plural	The space of {n} file is free. The file is only online now.|The space of {n} files is free. The files are only online now.	O espaço de {n} arquivo está livre. O arquivo agora está só online.|O espaço de {n} arquivos está livre. Os arquivos agora estão só online.
+@plural	You deleted {n} placeholder. DriveCraft asks before it deletes the file online.|You deleted {n} placeholders. DriveCraft asks before it deletes the files online.	Você excluiu {n} espaço reservado. O DriveCraft pergunta antes de excluir o arquivo online.|Você excluiu {n} espaços reservados. O DriveCraft pergunta antes de excluir os arquivos online.
+@plural	and {n} more|and {n} more	e mais {n}|e mais {n}
+@plural	{n} file stays on this computer, because it is not the same as the online file.|{n} files stay on this computer, because they are not the same as the online files.	{n} arquivo fica neste computador, porque não é igual ao arquivo online.|{n} arquivos ficam neste computador, porque não são iguais aos arquivos online.
+@plural	{n} placeholder deleted in {name}|{n} placeholders deleted in {name}	{n} espaço reservado excluído em {name}|{n} espaços reservados excluídos em {name}
+	A folder in this folder syncs. Set that folder to Off first.	Uma pasta dentro desta pasta é sincronizada. Primeiro defina essa pasta como Desativado.
+	Frees space at next sync	Liberação pendente
+	Off	Desativado
+	On	Ativado
+	You can select this after the next sync.	Você pode escolher isso após a próxima sincronização.
+	{name}: {state}	{name}: {state}
+	Files in the root	Arquivos na raiz
+	The files in the root of the account sync to this computer.	Os arquivos na raiz da conta são sincronizados com este computador.
+	The file opens when the download is complete.	O arquivo abre quando o download termina.
+	{done} of {total}	{done} de {total}
+@plural	Downloading {n} file|Downloading {n} files	Baixando {n} arquivo|Baixando {n} arquivos
+	Freeing up space…	Liberando espaço…
+@plural	Freeing up space: {done} of {n} file|Freeing up space: {done} of {n} files	Liberando espaço: {done} de {n} arquivo|Liberando espaço: {done} de {n} arquivos
+	"{file}" stays on this computer, because its folder does not have files on demand. Set the folder to On demand first.	"{file}" fica neste computador, porque a pasta dele não tem arquivos sob demanda. Primeiro defina a pasta como Sob demanda.
+	"{folder}" is a folder. To download all its files, set it to On in DriveCraft.	"{folder}" é uma pasta. Para baixar todos os arquivos dela, defina-a como Ativado no DriveCraft.
+	Keep only online	Manter só online
+	Keep the files of {name} only online	Manter os arquivos de {name} só online
+	A file with the original name is on this computer. Move it, then try again.	Há um arquivo com o nome original neste computador. Mova-o e tente novamente.
+	Cannot keep the version of "{file}": {error}	Não é possível manter a versão de "{file}": {error}
+	DriveCraft keeps all versions of "{file}".	O DriveCraft mantém todas as versões de "{file}".
+	DriveCraft keeps one version of "{file}". The other versions are in the Trash. The next sync sends the change online.	O DriveCraft mantém uma versão de "{file}". As outras versões estão na Lixeira. A próxima sincronização envia a alteração para a nuvem.
+	This version is not on this computer any more.	Esta versão não está mais neste computador.
+	Choose the version to keep	Escolha a versão que deseja manter
+	These files changed on this computer and in {provider} between two syncs. DriveCraft moves the other versions to the Trash, and the next sync deletes them online.	Estes arquivos foram alterados neste computador e no {provider} entre duas sincronizações. O DriveCraft move as outras versões para a Lixeira, e a próxima sincronização as exclui online.
+	Close	Fechar
+	Keep all	Manter todas
+	All versions stay, each with its own name.	Todas as versões ficam, cada uma com seu próprio nome.
+	From this computer	Deste computador
+	From {provider}	Do {provider}
+	Version	Versão
+	Changed {time}	Alterado em {time}
+	Keep this version	Manter esta versão
+@plural	{n} conflict in {name}|{n} conflicts in {name}	{n} conflito em {name}|{n} conflitos em {name}
+	These files changed on this computer and online. DriveCraft kept all versions until you choose one.	Estes arquivos foram alterados neste computador e online. O DriveCraft mantém todas as versões até você escolher uma.
+	Resolve conflicts	Resolver conflitos

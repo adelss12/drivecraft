@@ -11,6 +11,10 @@ use cap_std::fs::Dir;
 use crate::i18n::{t, tf};
 use serde::{Deserialize, Serialize};
 
+/// The age of a temporary file of `craft_atomic` that a crash left in the
+/// settings folder. No write takes so long.
+const STALE_TEMP_FILE: std::time::Duration = std::time::Duration::from_secs(3600);
+
 /// The app-wide settings, and the accounts.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -67,6 +71,26 @@ pub struct Account {
     pub local_dir: PathBuf,
     /// The folders that sync to this computer, as paths from the root.
     pub pinned: BTreeSet<String>,
+    /// The folders that are "Online only" (`ondemand`): they are in the sync
+    /// like `pinned`, but a file is on this computer only after the user
+    /// opens its placeholder. The placeholders and their rules are in
+    /// `ondemand-<id>.json`. A folder that is Online only goes off through
+    /// `pending_unpin`, as a pinned folder.
+    pub online_only: BTreeSet<String>,
+    /// True when the files in the root of the account are on demand, as the
+    /// files of an Online only folder. The folders in the root keep their
+    /// own state. False: the files in the root sync (the default). The root
+    /// has no "off": its files are always in the sync.
+    pub root_on_demand: bool,
+    /// Files and folders in Online only folders whose local copies the next
+    /// sync removes ("Free up space"): after a normal sync, only a file that
+    /// is the same as online becomes a placeholder (`Engine::free_up`).
+    pub pending_free: BTreeSet<String>,
+    /// Placeholders that the user deleted, and whose online delete waits
+    /// for the answer of the user (`Command::ConfirmDeletes`): too many at
+    /// once, a folder, or a provider without an online trash. Until then,
+    /// they stay online, and their rules stay.
+    pub pending_deletes: BTreeSet<String>,
     /// Changes that the next sync applies.
     pub pending_pin: BTreeSet<String>,
     pub pending_unpin: BTreeSet<String>,
@@ -100,6 +124,17 @@ pub struct Account {
     /// password change or after 30 days for iCloud. DriveCraft does not
     /// sync the account until the user signs in again.
     pub needs_sign_in: bool,
+    /// The user name at the provider, for a provider where a sign-in again
+    /// with a key of a different user is possible (pixeldrain). A sign-in
+    /// again must give the same user: a different user has different files,
+    /// and bisync would delete the local copies or upload them to the wrong
+    /// account. Empty for the other providers.
+    pub remote_user: String,
+    /// The files that changed on this computer and online, whose versions
+    /// all stay until the user chooses one (`Command::ResolveConflict`).
+    /// `prune_conflicts` removes a conflict when fewer than two versions
+    /// are on this computer.
+    pub conflicts: Vec<crate::conflicts::Conflict>,
 }
 
 impl Default for Account {
@@ -112,6 +147,10 @@ impl Default for Account {
             remote_path: String::new(),
             local_dir: accounts_root(&home).join("OneDrive"),
             pinned: BTreeSet::new(),
+            online_only: BTreeSet::new(),
+            root_on_demand: false,
+            pending_free: BTreeSet::new(),
+            pending_deletes: BTreeSet::new(),
             pending_pin: BTreeSet::new(),
             pending_unpin: BTreeSet::new(),
             local_only: BTreeSet::new(),
@@ -121,6 +160,8 @@ impl Default for Account {
             skipped_files: BTreeSet::new(),
             unreadable: BTreeSet::new(),
             needs_sign_in: false,
+            remote_user: String::new(),
+            conflicts: Vec::new(),
         }
     }
 }
@@ -270,6 +311,12 @@ pub enum KeepState {
     Pending {
         keep: bool,
     },
+    /// The folder is Online only (`Account::online_only`): its files are
+    /// placeholders until the user opens them. `inherited` is true for a
+    /// folder in an Online only folder.
+    OnlineOnly {
+        inherited: bool,
+    },
 }
 
 impl KeepState {
@@ -368,6 +415,9 @@ impl Settings {
         if !path.exists() {
             return Ok(Settings::default());
         }
+        // A crash during a write leaves the temporary file of craft_atomic.
+        // The age limit keeps the file of a write that runs now.
+        let _ = craft_atomic::sweep_temp_files(&Self::dir(), STALE_TEMP_FILE);
         let text = fs::read_to_string(&path)?;
         let (settings, migrated) = Self::parse(&text).with_context(|| {
             tf(
@@ -430,11 +480,14 @@ impl Settings {
             .collect()
     }
 
+    /// Writes settings.toml with `craft_atomic`: a crash or a power loss
+    /// leaves the old file or the new one, never an empty file (an empty file
+    /// loses all the accounts).
     pub fn save(&self) -> Result<()> {
         create_private_dir(&Self::dir())?;
-        let tmp = Self::file().with_extension("toml.tmp");
-        fs::write(&tmp, toml::to_string_pretty(self)?)?;
-        fs::rename(&tmp, Self::file())?;
+        craft_atomic::WriteOptions::default()
+            .with_new_file_permissions(craft_atomic::NewFilePermissions::Private)
+            .atomic_write(&Self::file(), toml::to_string_pretty(self)?.as_bytes())?;
         Ok(())
     }
 }
@@ -457,21 +510,165 @@ impl Account {
             .filter(|p| !self.pending_unpin.contains(*p))
             .chain(self.pending_pin.iter())
             .any(|p| is_strictly_under(path, p));
+        let parent_online_only = self
+            .online_only
+            .iter()
+            .filter(|p| !self.pending_unpin.contains(*p))
+            .any(|p| is_strictly_under(path, p));
         if parent_kept {
             KeepState::Inherited
+        } else if parent_online_only {
+            KeepState::OnlineOnly { inherited: true }
         } else if self.pending_unpin.contains(path) {
             KeepState::Pending { keep: false }
         } else if self.pending_pin.contains(path) {
             KeepState::Pending { keep: true }
         } else if self.pinned.contains(path) {
             KeepState::Kept
+        } else if self.online_only.contains(path) {
+            KeepState::OnlineOnly { inherited: false }
         } else {
             KeepState::NotKept
         }
     }
 
-    /// Records a switch change. The next sync applies it.
+    /// Makes a folder Online only.
+    ///
+    /// - A folder that is off: its files stay online, so no sync is necessary
+    ///   before. The new filter rule makes the next sync a resync, which
+    ///   deletes nothing.
+    /// - A folder that syncs (pinned): the filter rules stay the same, and
+    ///   the next sync frees the space of its files (`pending_free`).
+    ///
+    /// Returns false for another state, or when a folder in it syncs (its new
+    /// files would get placeholders): then nothing changes.
+    pub fn set_online_only(&mut self, path: &str) -> bool {
+        if !self.can_be_online_only(path) {
+            return false;
+        }
+        let state = self.keep_state(path);
+        self.unreadable.remove(&nfc(path));
+        self.local_only.remove(path);
+        // An Online only folder in it is part of this one now.
+        self.online_only.retain(|p| !is_strictly_under(p, path));
+        self.online_only.insert(path.to_string());
+        if state == KeepState::Kept {
+            self.pinned.remove(path);
+            self.pending_free.insert(path.to_string());
+        } else {
+            self.needs_resync = true;
+        }
+        true
+    }
+
+    /// True when `path` can become an Online only folder: it is off or
+    /// syncs, no change waits for the next sync, a parent does not decide
+    /// its state, and no folder in it syncs.
+    pub fn can_be_online_only(&self, path: &str) -> bool {
+        let below = |p: &String| is_strictly_under(p, path);
+        is_safe_relative(path)
+            && matches!(self.keep_state(path), KeepState::NotKept | KeepState::Kept)
+            && !self.pinned.iter().chain(&self.pending_pin).any(below)
+    }
+
+    /// True when "Free up space" of `path` waits for the next sync.
+    pub fn frees_up(&self, path: &str) -> bool {
+        let path = nfc(path);
+        self.pending_free.iter().any(|p| {
+            let p = nfc(p);
+            path == p || is_strictly_under(&path, &p)
+        })
+    }
+
+    /// True when `path` is an Online only folder, or is in one, and the
+    /// folder does not wait to go off.
+    ///
+    /// The root ("") is Online only when its files are on demand
+    /// (`root_on_demand`).
+    pub fn is_online_only(&self, path: &str) -> bool {
+        if path.is_empty() {
+            return self.root_on_demand;
+        }
+        let path = nfc(path);
+        self.online_only
+            .iter()
+            .filter(|p| !self.pending_unpin.contains(*p))
+            .any(|p| {
+                let p = nfc(p);
+                path == p || is_strictly_under(&path, &p)
+            })
+    }
+
+    /// Records "Free up space" for a file or folder in an Online only folder.
+    /// The next sync applies it. Returns false for another path.
+    /// The root ("") stands for the files in the root of the account. A
+    /// top-level path that is not an Online only folder counts as a file
+    /// in the root (the engine frees only a file there).
+    pub fn free_up(&mut self, path: &str) -> bool {
+        if !(path.is_empty() || is_safe_relative(path)) || !self.in_ondemand_area(path) {
+            return false;
+        }
+        self.pending_free.insert(path.to_string())
+    }
+
+    /// True when `path` can have files on demand: it is in an Online only
+    /// folder, or it is the root (""), or a top-level path while the files
+    /// in the root are on demand. The caller checks that such a top-level
+    /// path is a file: a folder in the root has its own state.
+    pub fn in_ondemand_area(&self, path: &str) -> bool {
+        self.is_online_only(path) || (self.root_on_demand && !path.contains('/'))
+    }
+
+    /// Makes the files in the root of the account on demand, or makes them
+    /// sync again. No resync: the filter rules stay the same. On demand
+    /// frees the space of the files in the root after the next sync. Returns
+    /// true when the state changed.
+    pub fn set_root_on_demand(&mut self, on: bool) -> bool {
+        if self.root_on_demand == on {
+            return false;
+        }
+        self.root_on_demand = on;
+        if on {
+            self.pending_free.insert(String::new());
+        } else {
+            self.pending_free.remove("");
+        }
+        true
+    }
+
+    /// The roots of the files on demand: the Online only folders, and ""
+    /// when the files in the root are on demand.
+    pub fn ondemand_roots(&self) -> BTreeSet<String> {
+        let mut roots = self.online_only.clone();
+        if self.root_on_demand {
+            roots.insert(String::new());
+        }
+        roots
+    }
+
+    /// Records a switch change. The next sync applies it. An Online only
+    /// folder that the user switches on becomes a pinned folder at once:
+    /// the filter rules stay the same, and the next sync downloads its files
+    /// when DriveCraft removes their exclude rules.
     pub fn set_keep(&mut self, path: &str, keep: bool) {
+        if keep && self.online_only.contains(path) && !self.pending_unpin.contains(path) {
+            self.online_only.remove(path);
+            self.pinned.insert(path.to_string());
+            // Nothing is freed or deleted in a folder that syncs. A deleted
+            // placeholder loses its rule, so its file downloads again.
+            let key = nfc(path);
+            let inside = |p: &String| {
+                let p = nfc(p);
+                p == key || is_strictly_under(&p, &key)
+            };
+            self.pending_free.retain(|p| !inside(p));
+            self.pending_deletes.retain(|p| !inside(p));
+            return;
+        }
+        if !keep && self.online_only.contains(path) {
+            self.pending_unpin.insert(path.to_string());
+            return;
+        }
         if keep {
             // The user tries again a folder that DriveCraft switched off. If
             // it still gives the error, DriveCraft switches it off again.
@@ -497,6 +694,20 @@ impl Account {
             .collect();
         for p in &removed {
             self.pinned.remove(p);
+            self.online_only.remove(p);
+        }
+        // Nothing waits in a folder that is not Online only any more.
+        let free: Vec<String> = self.pending_free.iter().cloned().collect();
+        for p in free {
+            if !self.in_ondemand_area(&p) {
+                self.pending_free.remove(&p);
+            }
+        }
+        let deletes: Vec<String> = self.pending_deletes.iter().cloned().collect();
+        for p in deletes {
+            if !self.in_ondemand_area(&p) {
+                self.pending_deletes.remove(&p);
+            }
         }
         self.pinned.append(&mut self.pending_pin);
         // A folder inside a kept folder needs no entry of its own.
@@ -692,6 +903,7 @@ impl Account {
         let known: BTreeSet<String> = self
             .pinned
             .iter()
+            .chain(&self.online_only)
             .chain(&self.pending_pin)
             .chain(&self.pending_unpin)
             .map(|p| p.split('/').next().unwrap_or(p))
@@ -748,14 +960,58 @@ impl Account {
         self.local_only.len() != before
     }
 
+    /// Records the conflicts of a sync. A conflict of a file that is known
+    /// already adds its new copies to it. Returns true when something
+    /// changed.
+    pub fn add_conflicts<'a>(
+        &mut self,
+        found: impl IntoIterator<Item = &'a crate::conflicts::Conflict>,
+    ) -> bool {
+        let mut changed = false;
+        for c in found {
+            match self
+                .conflicts
+                .iter_mut()
+                .find(|known| nfc(&known.path) == nfc(&c.path))
+            {
+                Some(known) => changed |= known.merge(c),
+                None => {
+                    self.conflicts.push(c.clone());
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
+    /// Removes the conflicts that need no choice any more: fewer than two
+    /// versions are on this computer (the user deleted or renamed one), or
+    /// the file does not sync any more. Returns true when one was removed.
+    /// Do not call it while the account syncs: bisync renames the versions.
+    pub fn prune_conflicts(&mut self) -> bool {
+        let before = self.conflicts.len();
+        let dir = self.local_dir.clone();
+        let mut conflicts = std::mem::take(&mut self.conflicts);
+        conflicts.retain(|c| self.is_synced_path(&c.path) && c.versions(&dir).len() >= 2);
+        self.conflicts = conflicts;
+        self.conflicts.len() != before
+    }
+
     /// True for a local file path (relative, "/" separators) that syncs:
-    /// a file in the root, or a file in a synced folder.
+    /// a file in the root, or a file in a synced or Online only folder. A
+    /// placeholder does not sync.
     pub fn is_synced_path(&self, rel: &str) -> bool {
+        if rel.ends_with(crate::ondemand::SUFFIX) {
+            return false;
+        }
         if !rel.contains('/') {
             return true;
         }
         let rel = nfc(rel);
-        self.pinned.iter().any(|p| is_strictly_under(&rel, &nfc(p)))
+        self.pinned
+            .iter()
+            .chain(&self.online_only)
+            .any(|p| is_strictly_under(&rel, &nfc(p)))
     }
 
     /// The rclone filter rules: no system files, no files that cannot sync,
@@ -783,8 +1039,13 @@ impl Account {
         }
         out.push_str("+ /*\n");
         // A name can be NFC on one side and NFD on the other, so a name
-        // that has two forms gets a rule for each form.
-        for p in &self.pinned {
+        // that has two forms gets a rule for each form. An Online only
+        // folder is in the sync too; the exclude rules of its placeholders
+        // go to bisync separately (`OnDemand::exclude_rules`). One sorted
+        // list: an Online only folder that becomes pinned keeps the same
+        // rules, so it needs no resync.
+        let included: BTreeSet<&String> = self.pinned.iter().chain(&self.online_only).collect();
+        for p in included {
             let mut forms = vec![nfc(p), nfd(p)];
             forms.dedup();
             for form in forms {
@@ -828,12 +1089,12 @@ fn rename_one_account_files(dir: &Path, id: &str) {
     }
 }
 
-pub(crate) fn nfc(s: &str) -> String {
+pub fn nfc(s: &str) -> String {
     use unicode_normalization::UnicodeNormalization;
     s.nfc().collect()
 }
 
-fn nfd(s: &str) -> String {
+pub fn nfd(s: &str) -> String {
     use unicode_normalization::UnicodeNormalization;
     s.nfd().collect()
 }
@@ -898,7 +1159,7 @@ fn remove_without_files(parent: &Dir, name: &std::ffi::OsStr) -> std::io::Result
 
 /// Opens the folder `name` in `dir`. A link gives an error: it is not
 /// followed, also not to a folder in `dir`.
-fn open_dir_nofollow(dir: &Dir, name: &Path) -> std::io::Result<Dir> {
+pub(crate) fn open_dir_nofollow(dir: &Dir, name: &Path) -> std::io::Result<Dir> {
     let file = dir.try_clone()?.into_std_file();
     cap_primitives::fs::open_dir_nofollow(&file, name).map(Dir::from_std_file)
 }
@@ -924,7 +1185,7 @@ fn writable(_dir: &Dir, _name: &std::ffi::OsStr) -> std::io::Result<()> {
 
 /// True when a part of `relative` in `base` is a link, from the first part
 /// to the last one. A missing part ends the check: nothing is below it.
-fn link_on_path(base: &Path, relative: &str) -> bool {
+pub(crate) fn link_on_path(base: &Path, relative: &str) -> bool {
     let mut path = base.to_path_buf();
     for part in Path::new(relative).components() {
         path.push(part);
@@ -937,13 +1198,13 @@ fn link_on_path(base: &Path, relative: &str) -> bool {
     false
 }
 
-fn is_strictly_under(path: &str, ancestor: &str) -> bool {
+pub(crate) fn is_strictly_under(path: &str, ancestor: &str) -> bool {
     path.len() > ancestor.len() + 1
         && path.starts_with(ancestor)
         && path.as_bytes()[ancestor.len()] == b'/'
 }
 
-fn escape_glob(s: &str) -> String {
+pub(crate) fn escape_glob(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         if matches!(c, '*' | '?' | '[' | ']' | '{' | '}' | '\\') {
@@ -980,6 +1241,114 @@ mod tests {
             pinned: pinned.iter().map(|s| s.to_string()).collect(),
             ..Account::default()
         }
+    }
+
+    #[test]
+    fn only_a_folder_that_is_off_becomes_online_only() {
+        let mut s = settings(&["Docs", "Photos/Kept"]);
+        assert!(
+            !s.set_online_only("Docs/Old"),
+            "a folder in a folder that syncs"
+        );
+        assert!(!s.set_online_only("Photos"), "a folder in it syncs");
+        assert!(!s.set_online_only("../x"));
+        s.needs_resync = false;
+        assert!(s.set_online_only("Music"));
+        assert!(s.needs_resync, "the filter rules change");
+        assert_eq!(
+            s.keep_state("Music"),
+            KeepState::OnlineOnly { inherited: false }
+        );
+        assert_eq!(
+            s.keep_state("Music/Live"),
+            KeepState::OnlineOnly { inherited: true }
+        );
+        assert!(!s.set_online_only("Music/Live"), "it is inside one already");
+        // A parent takes the place of an Online only folder in it.
+        assert!(s.set_online_only("Video/2019") && s.set_online_only("Video"));
+        assert_eq!(
+            s.online_only,
+            ["Music".to_string(), "Video".to_string()].into()
+        );
+    }
+
+    #[test]
+    fn a_synced_folder_becomes_online_only_and_frees_its_space() {
+        let mut s = settings(&["Music"]);
+        s.needs_resync = false;
+        assert!(s.set_online_only("Music"));
+        assert!(!s.needs_resync, "the filter rules stay the same");
+        assert!(s.pinned.is_empty());
+        assert_eq!(s.pending_free, ["Music".to_string()].into());
+        assert!(s.free_up("Music/Live/a.mp3"));
+        assert!(!s.free_up("Docs/a.txt"), "not in an Online only folder");
+        // Switching it on again: nothing is freed.
+        s.set_keep("Music", true);
+        assert!(s.pending_free.is_empty());
+    }
+
+    #[test]
+    fn the_files_in_the_root_go_on_demand_without_a_resync() {
+        let mut s = settings(&["Music"]);
+        s.needs_resync = false;
+        let rules = s.filter_rules(false);
+        assert!(!s.is_online_only(""));
+        assert!(!s.free_up(""));
+        assert!(s.set_root_on_demand(true));
+        assert!(!s.set_root_on_demand(true));
+        assert!(s.is_online_only(""));
+        assert!(!s.is_online_only("Music"), "a folder keeps its own state");
+        assert_eq!(s.pending_free, ["".to_string()].into());
+        assert_eq!(s.ondemand_roots(), ["".to_string()].into());
+        assert_eq!(s.filter_rules(false), rules);
+        assert!(!s.needs_resync);
+        assert!(s.free_up("a.zip"), "a file in the root");
+        s.apply_pending();
+        assert!(s.pending_free.contains("a.zip"), "it stays at a sync");
+        assert!(s.set_root_on_demand(false));
+        s.apply_pending();
+        assert!(!s.pending_free.contains("a.zip"));
+        assert!(!s.pending_free.contains(""));
+        assert!(s.ondemand_roots().is_empty());
+    }
+
+    #[test]
+    fn an_online_only_folder_goes_on_at_once_and_off_at_the_next_sync() {
+        let mut s = settings(&[]);
+        assert!(s.set_online_only("Music"));
+        s.set_keep("Music", false);
+        assert_eq!(s.keep_state("Music"), KeepState::Pending { keep: false });
+        s.set_keep("Music", true);
+        assert_eq!(
+            s.keep_state("Music"),
+            KeepState::OnlineOnly { inherited: false },
+            "switching on again cancels the pending switch-off"
+        );
+        s.set_keep("Music", true);
+        assert_eq!(s.keep_state("Music"), KeepState::Kept);
+        assert!(s.online_only.is_empty());
+        assert!(s.set_online_only("Video"));
+        s.set_keep("Video", false);
+        assert_eq!(s.apply_pending(), vec!["Video".to_string()]);
+        assert!(s.online_only.is_empty());
+        assert_eq!(s.keep_state("Video"), KeepState::NotKept);
+    }
+
+    #[test]
+    fn online_only_folders_are_in_the_filter_rules_and_placeholders_never_sync() {
+        let mut s = settings(&["Docs"]);
+        let before = s.filter_rules(false);
+        s.online_only.insert("Music".into());
+        let rules = s.filter_rules(false);
+        assert!(rules.contains("+ /Docs/**\n+ /Music/**\n- **\n"), "{rules}");
+        // Switching an Online only folder on keeps the same rules: no resync.
+        s.set_keep("Music", true);
+        assert_eq!(s.filter_rules(false), rules);
+        assert_ne!(before, rules);
+        s.online_only.insert("Video".into());
+        assert!(s.is_synced_path("Video/a.jpg"));
+        assert!(!s.is_synced_path("Video/b.jpg.drivecraft"));
+        assert!(!s.is_synced_path("root.txt.drivecraft"));
     }
 
     #[test]

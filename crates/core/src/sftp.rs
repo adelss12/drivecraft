@@ -98,8 +98,11 @@ pub fn device_key(path: &Path) -> Result<String> {
     {
         return public_line(key.public_key());
     }
-    let mut key = PrivateKey::random(&mut ssh_key::rand_core::OsRng, Algorithm::Ed25519)
-        .context(t("cannot make an SSH key"))?;
+    // The random source of the system. `UnwrapErr` panics when it fails,
+    // as `OsRng` of ssh-key 0.6 did.
+    let mut rng = ssh_key::rand_core::UnwrapErr(ssh_key::getrandom::SysRng);
+    let mut key =
+        PrivateKey::random(&mut rng, Algorithm::Ed25519).context(t("cannot make an SSH key"))?;
     key.set_comment(comment());
     let pem = key
         .to_openssh(LineEnding::LF)
@@ -307,6 +310,74 @@ pub fn write_authorized_keys(rc: &Rclone, account: &str, text: &str, tmp: &Path)
         ));
     }
     Ok(())
+}
+
+/// The name of the test file of `hash_check_fails`, in the home folder.
+const HASH_TEST_FILE: &str = ".drivecraft-hash-test";
+
+/// True when the server reports hashes, but does not give the correct hash
+/// of a test file. rclone reads hashes with `md5sum` (or `sha1sum`) in an
+/// SSH shell, at the path of the SFTP server. Some servers show other paths
+/// to SFTP than to the shell, for example a Synology NAS (`/home` against
+/// `/volume1/homes/<user>`). There, the check after each upload fails, and
+/// rclone stops the upload ("corrupted on transfer"). `tmp` is an empty
+/// folder for the test file.
+pub fn hash_check_fails(rc: &Rclone, account: &str, tmp: &Path) -> Result<bool> {
+    let info = rc.call("operations/fsinfo", json!({ "fs": format!("{account}:") }))?;
+    let types: Vec<String> = info["Hashes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|h| h.as_str().map(str::to_string))
+        .collect();
+    if types.is_empty() {
+        // No shell, or no hash commands: rclone checks nothing.
+        return Ok(false);
+    }
+    let local = tmp.join(HASH_TEST_FILE);
+    fs::write(&local, "DriveCraft checks the hashes of this server.\n")?;
+    let hashes = |fs: Value| -> Result<Value> {
+        let stat = rc.call(
+            "operations/stat",
+            json!({
+                "fs": fs,
+                "remote": HASH_TEST_FILE,
+                "opt": { "showHash": true, "hashTypes": types },
+                "_config": connect_config(),
+            }),
+        )?;
+        Ok(stat["item"]["Hashes"].clone())
+    };
+    let expected = hashes(json!(tmp));
+    // No check after this upload: it is the check that fails.
+    let uploaded = rc.call(
+        "operations/copyfile",
+        json!({
+            "srcFs": tmp,
+            "srcRemote": HASH_TEST_FILE,
+            "dstFs": format!("{account}:"),
+            "dstRemote": HASH_TEST_FILE,
+            "_config": { "ConnectTimeout": CONNECT_TIMEOUT, "IgnoreChecksum": true },
+        }),
+    );
+    let _ = fs::remove_file(&local);
+    uploaded?;
+    // rclone writes an error to its log and gives no hash.
+    let on_server = hashes(json!(format!("{account}:")));
+    let deleted = rc.call(
+        "operations/deletefile",
+        json!({
+            "fs": format!("{account}:"),
+            "remote": HASH_TEST_FILE,
+            "_config": connect_config(),
+        }),
+    );
+    let (expected, on_server) = (expected?, on_server?);
+    deleted?;
+    Ok(types.iter().any(|h| {
+        let theirs = on_server[h.as_str()].as_str().unwrap_or_default();
+        theirs.is_empty() || Some(theirs) != expected[h.as_str()].as_str()
+    }))
 }
 
 /// An empty private folder for the copies of `authorized_keys`, in the

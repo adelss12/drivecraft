@@ -7,20 +7,31 @@ license.workspace = true
 
 [dependencies]
 drivecraft-core.workspace = true
-eframe = { version = "0.37", features = ["persistence"] }
+# Crash-safe write of the GPU record (gpu.rs).
+craft-atomic.workspace = true
+eframe = { version = "0.38", features = ["persistence"] }
+# Reads the eframe storage before the first window (main.rs, stored_values).
+# The version of eframe 0.38, so the build has one ron.
+ron = "0.12"
 jiff = "1"
 resvg = "0.50"
-rfd = "0.18"
+# The folder dialog (pages.rs, Change…). It does not stop the event loop:
+# on macOS, a blocking dialog lets winit handle an event inside another
+# one, and the app aborts.
+# It takes rfd 0.17.2 (not 0.18), so DriveCraft has no rfd dependency of its own.
+craft-dialogs.workspace = true
 
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
-tray-icon = "0.26"
+tray-icon = "0.28"
 
 # Start at login: the Run key of the current user (autostart.rs).
 [target.'cfg(windows)'.dependencies]
-windows-registry = "0.100"
+windows-registry = "0.101"
 
 # Start at login in a Flatpak: the Background portal (autostart.rs).
 [target.'cfg(target_os = "linux")'.dependencies]
+# zbus 5, not 6: ksni and craft-dialogs use zbus 5, and a second zbus would
+# double the D-Bus code.
 zbus = "5"
 # dlopen of the libraries that the AppImage brings (bundled.rs).
 libc = "0.2"
@@ -32,6 +43,8 @@ ksni = { version = "0.3", default-features = false, features = ["async-io", "blo
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSRunningApplication"] }
+# The progress bar of a placeholder download in Finder (finder_progress.rs).
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSProgress", "NSString", "NSURL"] }
 
 [build-dependencies]
 sha2 = "0.11"
@@ -41,4 +54,4 @@ ureq = "3"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
-egui_kittest = { version = "0.37", features = ["wgpu", "snapshot"] }
+egui_kittest = { version = "0.38", features = ["wgpu", "snapshot"] }

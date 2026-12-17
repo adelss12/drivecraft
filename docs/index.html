@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>DriveCraft: replace the official apps of OneDrive, Dropbox, Box, and more</title>
-<meta name="description" content="Replace the closed source apps of OneDrive, Dropbox, Box, and more with one light, private, open source app. Built on rclone. For macOS, Windows, and Linux.">
+<title>DriveCraft: replace the official apps of OneDrive, Google Drive, Dropbox, and more</title>
+<meta name="description" content="Replace the closed source apps of OneDrive, Google Drive, Dropbox, and more with one light, private, open source app. Built on rclone. For macOS, Windows, and Linux.">
 <link rel="icon" href="icon.png">
 <meta property="og:title" content="DriveCraft">
 <meta property="og:description" content="Replace the closed source apps of your cloud with one light, private, open source app. Built on rclone. For macOS, Windows, and Linux.">
@@ -20,7 +20,7 @@
   "@context": "https://schema.org",
   "@type": "SoftwareApplication",
   "name": "DriveCraft",
-  "description": "A light, private, open source replacement for the apps of OneDrive, Dropbox, Box, and more. Built on rclone.",
+  "description": "A light, private, open source replacement for the apps of OneDrive, Google Drive, Dropbox, and more. Built on rclone.",
   "url": "https://drivecraft.fabrizioballiano.com/",
   "downloadUrl": "https://github.com/fballiano/drivecraft/releases/latest",
   "image": "https://drivecraft.fabrizioballiano.com/icon.png",
@@ -160,7 +160,7 @@
   <div class="wrap">
     <img class="icon" src="icon.png" alt="">
     <h1>DriveCraft</h1>
-    <p class="tagline">Replace the closed source apps of OneDrive, Dropbox, Box, and more with one light, private, open source app.</p>
+    <p class="tagline">Replace the closed source apps of OneDrive, Google Drive, Dropbox, and more with one light, private, open source app.</p>
     <div class="buttons" id="hero-buttons">
       <a class="button primary" href="https://github.com/fballiano/drivecraft/releases/latest">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></svg>
@@ -173,7 +173,7 @@
     </div>
     <p class="platforms">Free and open source · macOS, Windows, and Linux · MIT or Apache 2.0</p>
     <div class="demo">
-      <img src="demo.webp" width="1080" height="720" alt="DriveCraft adds a Work account: you select its folders, start the sync, and see each file while it downloads.">
+      <img src="demo.webp" width="1080" height="720" alt="DriveCraft adds a Work account: you select its folders, start the sync, and see each file while it downloads. Then a folder gets files on demand, and a file downloads when you open its placeholder.">
     </div>
   </div>
 </header>
@@ -194,8 +194,8 @@
     <p class="lead">DriveCraft keeps real copies of your cloud files in a folder on your computer, and syncs them in both directions.</p>
     <div class="grid">
       <div class="card"><h3>Many clouds, many accounts</h3><p>Each account syncs to a folder of its own in ~/DriveCraft, so the accounts never mix.</p></div>
-      <div class="card"><h3>Selective sync</h3><p>A switch for each folder: on, it syncs to this computer; off, it stays only online.</p></div>
-      <div class="card"><h3>Real files</h3><p>Your files are real copies on your disk, not placeholders. They open without a connection.</p></div>
+      <div class="card"><h3>Selective sync</h3><p>Three choices for each folder: On, it syncs to this computer; Off, it stays only online; On demand, it shows placeholders.</p></div>
+      <div class="card"><h3>Files on demand</h3><p>A folder can show a placeholder for each file. A file downloads when you open it, and "Keep only online" frees its space again.</p></div>
       <div class="card"><h3>You choose first</h3><p>After a sign-in, nothing downloads until you select the folders and start the first sync.</p></div>
       <div class="card"><h3>Safe by design</h3><p>A missing folder stops the sync, so it cannot delete your files online. A file that changed on both sides keeps both versions.</p></div>
       <div class="card"><h3>A simple change</h3><p>Unlink the official app, sign in to DriveCraft, and select your folders. DriveCraft downloads your files from the cloud.</p></div>
@@ -204,11 +204,11 @@
 
   <section>
     <h2>Clouds</h2>
-    <p class="lead">Most clouds open their sign-in page in your browser, so DriveCraft never sees your password. For iCloud Drive and MEGA, you type your password in DriveCraft: rclone uses it for the sign-in only, and DriveCraft does not save it. For Nextcloud, you approve DriveCraft on your server, and your server gives an app password for this device.</p>
+    <p class="lead">Most clouds open their sign-in page in your browser, so DriveCraft never sees your password. For iCloud Drive and MEGA, you type your password in DriveCraft: rclone uses it for the sign-in only, and DriveCraft does not save it. For Nextcloud, you approve DriveCraft on your server, and your server gives an app password for this device. For Google Drive, you make a Google app of your own one time, and DriveCraft signs in with it. SFTP servers, S3 storage, and pixeldrain use a key.</p>
     <div class="providers">
-      <span>OneDrive</span><span>Dropbox</span><span>Box</span><span>pCloud</span>
+      <span>OneDrive</span><span>Google Drive</span><span>Dropbox</span><span>Box</span><span>pCloud</span>
       <span>kDrive</span><span>HiDrive</span><span>Yandex Disk</span><span>iCloud Drive</span><span>MEGA</span><span>Nextcloud</span>
-      <span class="soon">Google Drive (planned)</span>
+      <span>SFTP</span><span>S3</span><span>pixeldrain</span>
     </div>
   </section>
 
@@ -265,7 +265,7 @@ scoop install fballiano/drivecraft</code></pre>
       <summary>Why not use rclone bisync directly?</summary>
       <p>You can. DriveCraft uses the same rclone. It adds these parts:</p>
       <ul>
-        <li>A sign-in for each provider, and a switch for each folder.</li>
+        <li>A sign-in for each provider, and three choices for each folder: Off, On demand, and On.</li>
         <li>Checks before each sync. For example, a missing local folder stops the sync, and a change of folders starts a full resync.</li>
         <li>Safe settings for bisync. A full resync keeps the newer version, and a file that changed on both sides keeps both versions.</li>
         <li>A tray icon, a sync at an interval, and a list of each file that a sync changed.</li>
@@ -278,7 +278,7 @@ scoop install fballiano/drivecraft</code></pre>
       <ul>
         <li>A missing local folder stops the sync.</li>
         <li>A full resync never deletes files.</li>
-        <li>Before DriveCraft removes the local copy of a folder that you switched off, it uploads the changes in that folder.</li>
+        <li>Before DriveCraft removes the local copy of a folder that you set to Off, it uploads the changes in that folder.</li>
         <li>DriveCraft refuses the folders of other cloud apps.</li>
       </ul>
       <p>DriveCraft is a new project. Keep a backup of the files that you cannot lose. Most providers also keep deleted files in an online recycle bin for some days.</p>
@@ -289,7 +289,7 @@ scoop install fballiano/drivecraft</code></pre>
     </details>
     <details>
       <summary>Does DriveCraft have placeholder files, like Files On-Demand?</summary>
-      <p>No. Each folder that syncs has real copies of the files. A folder that you switch off stays only online. Placeholder files are in a later phase of the <a href="https://github.com/fballiano/drivecraft#plan">plan</a>.</p>
+      <p>Yes. Set a folder to On demand, and DriveCraft shows a placeholder for each file. A file downloads when you open its placeholder, and "Keep only online" frees its space again. The placeholders have the suffix <code>.drivecraft</code>, the same on macOS, Windows, and Linux. Read <a href="https://github.com/fballiano/drivecraft#files-on-demand">Files on demand</a>.</p>
     </details>
     <details>
       <summary>How fast does a change sync?</summary>
@@ -300,8 +300,8 @@ scoop install fballiano/drivecraft</code></pre>
       <p>DriveCraft has no server. Your files go directly between your computer and your cloud. For most providers, you sign in in your browser, so DriveCraft never sees your password. For Nextcloud, DriveCraft gets an app password for this device, which you can revoke in Nextcloud. For iCloud Drive and MEGA, DriveCraft gives the password to rclone for the sign-in only, and then removes it. DriveCraft sends no telemetry. The only request that it makes for itself is the daily check for updates, and you can turn it off.</p>
     </details>
     <details>
-      <summary>Why is there no Google Drive?</summary>
-      <p>rclone's shared Google sign-in stops working during 2026. DriveCraft needs a Google sign-in of its own first. The code for Google Drive is ready.</p>
+      <summary>Why must I make a Google app for Google Drive?</summary>
+      <p>Each program that signs in to Google Drive needs a Google app. rclone's shared app stops working during 2026. An app for all DriveCraft users needs a long review by Google. Your own app needs no review, because only you use it. You make it one time, in approximately 10 minutes: <a href="https://github.com/fballiano/drivecraft#google-drive">read the steps</a>.</p>
     </details>
     <details>
       <summary>What does DriveCraft cost?</summary>

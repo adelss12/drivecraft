@@ -85,6 +85,12 @@ impl SignInStep {
 ///   key changed (`SignatureDoesNotMatch`), or the key cannot list the
 ///   bucket any more (`AccessDenied` on `ListObjects`). An `AccessDenied` on
 ///   one file is not a sign-in problem.
+/// - pixeldrain: the API key does not exist any more
+///   (`pixeldrain::AUTH_FAILED`).
+/// - Google Drive: the Google app of the user does not exist any more
+///   (`invalid_client`), the token comes from a different app
+///   (`unauthorized_client`), or the app is in the "Testing" state and its
+///   token ended after 7 days (`invalid_grant`).
 pub fn expired(error: &str) -> bool {
     let e = error.to_lowercase();
     if e.contains("api error accessdenied") && e.contains("listobjects") {
@@ -93,6 +99,12 @@ pub fn expired(error: &str) -> bool {
     [
         "config reconnect",
         "invalid_grant",
+        // The OAuth app of the user does not exist anymore (Google Drive,
+        // `SignIn::OwnClient`), or the token comes from a different app (a
+        // crash during a sign-in again with a new app). A sign-in again
+        // fixes it.
+        "invalid_client",
+        "unauthorized_client",
         "expired_access_token",
         "invalid_access_token",
         "invalid 'access_token'",
@@ -105,6 +117,7 @@ pub fn expired(error: &str) -> bool {
         "ssh: unable to authenticate",
         "api error invalidaccesskeyid",
         "api error signaturedoesnotmatch",
+        crate::pixeldrain::AUTH_FAILED,
     ]
     .iter()
     .any(|p| e.contains(p))
@@ -178,6 +191,13 @@ mod tests {
              SignatureDoesNotMatch: The request signature we calculated does not match",
             "operation error S3: ListObjectsV2, https response error StatusCode: 403, api error \
              AccessDenied: Access Denied.",
+            "failed to get user data: pd api: authentication failed",
+            "about failed: failed to read user info: pd api: authentication failed",
+            "couldn't fetch token: invalid_client: maybe token expired? - try refreshing with \
+             \"rclone config reconnect drive:\"",
+            "oauth2: \"invalid_client\" \"The OAuth client was not found.\"",
+            "couldn't fetch token: unauthorized_client: maybe token expired? - try refreshing \
+             with \"rclone config reconnect drive:\"",
         ] {
             assert!(expired(e), "{e}");
         }
@@ -190,6 +210,7 @@ mod tests {
             "operation error S3: PutObject, https response error StatusCode: 403, api error \
              AccessDenied: Access Denied.",
             "accessDenied: Access denied",
+            "pd api: node already exists",
         ] {
             assert!(!expired(e), "{e}");
         }

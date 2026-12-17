@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The placeholders of files on demand (crates/core/src/ondemand.rs):
+     empty files whose name ends with ".drivecraft". A double-click starts
+     DriveCraft with the file, which downloads the real file and opens it. -->
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-drivecraft-placeholder">
+    <comment>DriveCraft placeholder</comment>
+    <icon name="io.github.fballiano.drivecraft"/>
+    <glob pattern="*.drivecraft"/>
+  </mime-type>
+</mime-info>

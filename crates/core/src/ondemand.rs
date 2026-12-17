@@ -1,0 +1,1624 @@
+//! Files on demand: the folders that are "Online only".
+//!
+//! In such a folder, each online file that is not on this computer is an
+//! empty placeholder file with the suffix `.drivecraft` (`report.pdf` is
+//! `report.pdf.drivecraft`). A subfolder that the user did not open is one
+//! placeholder too (`2019.drivecraft`), and DriveCraft does not list it
+//! online until the user opens it ("lazy folders").
+//!
+//! The folder itself is in the sync, as a folder that is on. Each file that
+//! is not on this computer has an exclude rule, and each folder that the user
+//! did not open has one rule for all of its content. So bisync never sees
+//! them, and a new file that the user saves in the folder syncs as in any
+//! other folder. A rule that is lost makes bisync download the file; it never
+//! deletes one.
+//!
+//! The rules go to bisync in `_filter` (`exclude_rules`), not in the filter
+//! file: bisync stores the MD5 of the filter file and asks for a resync when
+//! it changes, but not for `_filter`. Through the rc API, the `_filter` rules
+//! come before the rules of the filter file (tested with rclone v1.76.0), so
+//! the `+ /folder/**` rule of the selection does not include the files first.
+//!
+//! The paths of this module are relative to the root of the account, with
+//! "/" separators, in the form that the provider listed them. The local
+//! names can be in the other Unicode form, so all comparisons use NFC.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::fs;
+use std::io::{ErrorKind, Result};
+use std::path::{Path, PathBuf};
+
+use cap_std::ambient_authority;
+use cap_std::fs::{Dir, OpenOptions};
+use serde::{Deserialize, Serialize};
+
+use crate::settings::{
+    Settings, escape_glob, is_safe_relative, is_strictly_under, link_on_path, nfc, nfd,
+    open_dir_nofollow,
+};
+
+/// The suffix of a placeholder file. The file type of DriveCraft: a
+/// double-click opens it with DriveCraft (`Command::OpenPlaceholder`).
+pub const SUFFIX: &str = ".drivecraft";
+
+/// The end of the name of a download that is not complete. It ends with
+/// `SUFFIX`, so the rule for placeholders excludes it from the sync too, and
+/// the dot at the start hides it: `.report.pdf.partial.drivecraft`.
+const PARTIAL: &str = ".partial";
+
+/// The placeholders of one account. DriveCraft writes it with
+/// `craft-atomic`, so a crash never leaves an empty file: without it, the
+/// rules are lost, and bisync downloads all files.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct OnDemand {
+    /// The folders whose content DriveCraft lists online before each sync:
+    /// the Online only folders of the selection, and each subfolder that the
+    /// user opened.
+    pub open_folders: BTreeSet<String>,
+    /// The files that are only online: each has a placeholder and a rule.
+    pub online_files: BTreeSet<String>,
+    /// The folders that the user did not open: each has a placeholder and
+    /// one rule for all of its content.
+    pub closed_folders: BTreeSet<String>,
+    /// The file system ID of each placeholder, and of each open folder that
+    /// is not a root (`record_ids`). A rename or a move keeps it, so
+    /// DriveCraft can do the same online (`detect`). An entry without an ID
+    /// is never taken as deleted.
+    pub ids: BTreeMap<String, FileId>,
+}
+
+/// The ID of a file or folder on its disk: the device and the inode (the
+/// volume and the file index on Windows), and the creation time when the
+/// system has one. A rename on the same disk keeps it. The creation time
+/// makes a reused inode of a deleted file different.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
+pub struct FileId {
+    pub dev: u64,
+    pub ino: u64,
+    pub created: Option<i128>,
+}
+
+/// What `detect` found for a known entry that is not at its place.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Found {
+    /// The user renamed or moved it: `to` is the new path of the file or
+    /// folder (without the suffix).
+    Moved {
+        from: String,
+        to: String,
+        folder: bool,
+    },
+    /// The user removed the suffix of a file placeholder (and perhaps moved
+    /// it): the file at `to` is empty, and the user wants the file there.
+    Unsuffixed { from: String, to: String },
+    /// The user deleted it.
+    Deleted { path: String, folder: bool },
+}
+
+/// What a placeholder stands for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Placeholder {
+    File(String),
+    Folder(String),
+}
+
+/// One entry of an online listing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Listed {
+    pub name: String,
+    pub is_dir: bool,
+}
+
+/// What is at a local path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Local {
+    Missing,
+    /// A placeholder: an empty file whose name ends with `SUFFIX`.
+    Placeholder,
+    File,
+    Folder,
+    /// A link, another kind of entry, or an entry that DriveCraft cannot
+    /// read. DriveCraft does not change it.
+    Other,
+}
+
+/// One change that makes the placeholders of a folder match its online
+/// listing (`plan_folder`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Change {
+    /// A new online file: a placeholder and a rule.
+    AddFile(String),
+    /// A new online folder: a placeholder and a rule for its content.
+    AddFolder(String),
+    /// The placeholder of a known file or folder is missing: make it again.
+    /// DriveCraft does not delete the online file.
+    Restore(String),
+    /// A real local folder that DriveCraft did not know: its content is
+    /// listed too.
+    Open(String),
+    /// The user removed a folder that was open: it becomes a placeholder
+    /// again. DriveCraft does not delete the online folder.
+    Close(String),
+    /// The file or folder is not online any more: its rule and its
+    /// placeholder go.
+    Gone(String),
+    /// A real local file at the path of a file that is only online, for
+    /// example a file that a program saved there. The rule excludes it, so
+    /// it does not sync, and a download would overwrite it: it gets a
+    /// conflict name, and syncs.
+    RealFile(String),
+}
+
+impl Change {
+    /// The path that the change is about.
+    pub fn path(&self) -> &str {
+        match self {
+            Change::AddFile(p)
+            | Change::AddFolder(p)
+            | Change::Restore(p)
+            | Change::Open(p)
+            | Change::Close(p)
+            | Change::Gone(p)
+            | Change::RealFile(p) => p,
+        }
+    }
+}
+
+impl OnDemand {
+    /// The file of an account in the settings folder.
+    pub fn file(account: &str) -> PathBuf {
+        Settings::dir().join(format!("ondemand-{account}.json"))
+    }
+
+    /// Reads the placeholders of an account. A missing file is no error: the
+    /// account has no placeholders yet. A file that DriveCraft cannot read
+    /// gives an error, so that the sync stops: without the rules, bisync
+    /// would download all files.
+    pub fn load(path: &Path) -> anyhow::Result<OnDemand> {
+        match fs::read(path) {
+            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(OnDemand::default()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    pub fn save(&self, path: &Path) -> anyhow::Result<()> {
+        craft_atomic::atomic_write(path, &serde_json::to_vec_pretty(self)?)?;
+        Ok(())
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.open_folders.is_empty()
+            && self.online_files.is_empty()
+            && self.closed_folders.is_empty()
+    }
+
+    /// Records the file system ID of each placeholder and of each open
+    /// folder that is not one of the `roots`. The IDs of other paths go.
+    pub fn record_ids(&mut self, local_dir: &Path, roots: &BTreeSet<String>) {
+        let roots: HashSet<String> = roots.iter().map(|r| nfc(r)).collect();
+        let mut ids = BTreeMap::new();
+        for path in self.online_files.iter().chain(&self.closed_folders) {
+            if let Some(id) = file_id(local_dir, &format!("{path}{SUFFIX}")) {
+                ids.insert(path.clone(), id);
+            }
+        }
+        for path in &self.open_folders {
+            if !roots.contains(&nfc(path))
+                && let Some(id) = file_id(local_dir, path)
+            {
+                ids.insert(path.clone(), id);
+            }
+        }
+        self.ids = ids;
+    }
+
+    /// Renames `from` to `to` in the state: the entry, everything under it,
+    /// and their IDs.
+    pub fn rename(&mut self, from: &str, to: &str) {
+        let key = nfc(from);
+        let moved = |p: &String| -> Option<String> {
+            let n = nfc(p);
+            if n == key {
+                Some(to.to_string())
+            } else if is_strictly_under(&n, &key) {
+                Some(format!("{to}{}", &n[key.len()..]))
+            } else {
+                None
+            }
+        };
+        for set in [
+            &mut self.open_folders,
+            &mut self.online_files,
+            &mut self.closed_folders,
+        ] {
+            let old: Vec<String> = set.iter().cloned().collect();
+            *set = old
+                .iter()
+                .map(|p| moved(p).unwrap_or_else(|| p.clone()))
+                .collect();
+        }
+        let ids = std::mem::take(&mut self.ids);
+        self.ids = ids
+            .into_iter()
+            .map(|(p, id)| (moved(&p).unwrap_or(p), id))
+            .collect();
+    }
+
+    /// The known entries that are not at their place, and what happened to
+    /// them: a search by file system ID in the local folder. Only an entry
+    /// with an ID counts. An entry in a folder that moved or went is part of
+    /// that folder. A root that is missing (an unmounted disk, a deleted
+    /// folder) is skipped: its placeholders come back, nothing is deleted.
+    pub fn detect(&self, local_dir: &Path, roots: &BTreeSet<String>) -> Vec<Found> {
+        let roots: Vec<String> = roots.iter().map(|r| nfc(r)).collect();
+        let root_of = |p: &str| {
+            let p = nfc(p);
+            // A folder root first: the root "" holds only the files in the
+            // root of the account.
+            roots
+                .iter()
+                .filter(|r| !r.is_empty())
+                .find(|r| in_root(&p, r))
+                .or_else(|| roots.iter().find(|r| r.is_empty() && in_root(&p, r)))
+                .cloned()
+        };
+        let mut missing: Vec<(String, bool, FileId)> = Vec::new();
+        for (path, id) in &self.ids {
+            let Some(root) = root_of(path) else { continue };
+            let root_here = if root.is_empty() {
+                fs::symlink_metadata(local_dir).is_ok_and(|m| m.is_dir())
+            } else {
+                local_kind(local_dir, &root) == Local::Folder
+            };
+            if !root_here {
+                continue;
+            }
+            let open = self.is_open(path);
+            let placeholder = self.placeholder(path);
+            // Only an entry that is still a placeholder or an open folder
+            // counts: an old ID (a file that downloaded) is never a delete.
+            if !open && placeholder.is_none() {
+                continue;
+            }
+            // Another real file at the path: the user has the file, not a
+            // placeholder (for example a download that ended). The same ID
+            // on an empty file is the placeholder without its suffix. A file
+            // with content is never a placeholder, also with the same ID:
+            // Linux file systems give a new file the inode number of a file
+            // that was just deleted.
+            if !open
+                && local_kind(local_dir, path) == Local::File
+                && (file_id(local_dir, path) != Some(*id) || has_content(&local_dir.join(path)))
+            {
+                continue;
+            }
+            let folder = open || matches!(placeholder, Some(Placeholder::Folder(_)));
+            let here = if open {
+                file_id(local_dir, path)
+            } else {
+                file_id(local_dir, &format!("{path}{SUFFIX}"))
+            };
+            if here.is_none() {
+                missing.push((path.clone(), folder, *id));
+            }
+        }
+        if missing.is_empty() {
+            return Vec::new();
+        }
+        missing.sort_by(|a, b| a.0.cmp(&b.0));
+        let index = index_ids(local_dir);
+        let mut out: Vec<Found> = Vec::new();
+        let mut done: Vec<String> = Vec::new();
+        for (path, folder, id) in missing {
+            let key = nfc(&path);
+            if done.iter().any(|d| is_strictly_under(&key, d)) {
+                continue; // It moved or went with its folder.
+            }
+            let open = self.is_open(&path);
+            let found = index.get(&id).filter(|(_, is_dir)| *is_dir == open);
+            match found {
+                Some((rel, _)) if open => out.push(Found::Moved {
+                    from: path.clone(),
+                    to: rel.clone(),
+                    folder: true,
+                }),
+                Some((rel, _)) => match rel.strip_suffix(SUFFIX) {
+                    Some(to) if !to.is_empty() => out.push(Found::Moved {
+                        from: path.clone(),
+                        to: to.to_string(),
+                        folder,
+                    }),
+                    _ if !folder => out.push(Found::Unsuffixed {
+                        from: path.clone(),
+                        to: rel.clone(),
+                    }),
+                    // A folder placeholder without its suffix is a plain
+                    // empty file: the folder went.
+                    _ => out.push(Found::Deleted {
+                        path: path.clone(),
+                        folder,
+                    }),
+                },
+                None => out.push(Found::Deleted {
+                    path: path.clone(),
+                    folder,
+                }),
+            }
+            if folder {
+                done.push(key);
+            }
+        }
+        out
+    }
+
+    /// The exclude rules for `_filter` of bisync: the placeholders, and each
+    /// file and folder that is not on this computer. A name with two Unicode
+    /// forms gets a rule for each form, as in `Account::filter_rules`.
+    pub fn exclude_rules(&self) -> Vec<String> {
+        let mut out = vec![format!("*{SUFFIX}")];
+        let forms = |path: &str| {
+            let mut forms = vec![nfc(path), nfd(path)];
+            forms.dedup();
+            forms
+        };
+        for file in &self.online_files {
+            for form in forms(file) {
+                out.push(format!("/{}", escape_glob(&form)));
+            }
+        }
+        for folder in &self.closed_folders {
+            for form in forms(folder) {
+                out.push(format!("/{}/**", escape_glob(&form)));
+            }
+        }
+        out
+    }
+
+    /// What the placeholder of `path` stands for, if DriveCraft knows it.
+    /// Returns the path in the form of the provider.
+    pub fn placeholder(&self, path: &str) -> Option<Placeholder> {
+        let key = nfc(path);
+        let find = |set: &BTreeSet<String>| set.iter().find(|p| nfc(p) == key).cloned();
+        find(&self.online_files)
+            .map(Placeholder::File)
+            .or_else(|| find(&self.closed_folders).map(Placeholder::Folder))
+    }
+
+    /// True when `path` is in an open folder, or is one.
+    pub fn is_open(&self, path: &str) -> bool {
+        let key = nfc(path);
+        self.open_folders.iter().any(|p| nfc(p) == key)
+    }
+
+    /// Removes `folder` and everything under it from the state.
+    pub fn forget(&mut self, folder: &str) {
+        let key = nfc(folder);
+        let inside = |p: &String| {
+            let p = nfc(p);
+            p == key || is_strictly_under(&p, &key)
+        };
+        self.open_folders.retain(|p| !inside(p));
+        self.online_files.retain(|p| !inside(p));
+        self.closed_folders.retain(|p| !inside(p));
+        self.ids.retain(|p, _| !inside(p));
+    }
+
+    /// Keeps only the state under the `roots` (the Online only folders of the
+    /// selection), and adds each root as an open folder.
+    ///
+    /// The root "" keeps only the files in the root of the account: it is
+    /// never an open folder.
+    pub fn keep_roots(&mut self, roots: &BTreeSet<String>) {
+        let roots: Vec<String> = roots.iter().map(|r| nfc(r)).collect();
+        let folders: Vec<&String> = roots.iter().filter(|r| !r.is_empty()).collect();
+        let root_files = roots.iter().any(|r| r.is_empty());
+        let under = |p: &String| {
+            let p = nfc(p);
+            folders.iter().any(|r| in_root(&p, r))
+        };
+        let file_under = |p: &String| under(p) || (root_files && !p.contains('/'));
+        self.open_folders.retain(under);
+        self.online_files.retain(file_under);
+        self.closed_folders.retain(under);
+        self.ids.retain(|p, _| file_under(p));
+        for root in folders {
+            if !self.is_open(root) {
+                self.open_folders.insert(root.clone());
+            }
+        }
+    }
+
+    /// Applies one change of `plan_folder` to the state and to the local
+    /// folder. A change that fails leaves the state as it was for that path.
+    pub fn apply(&mut self, local_dir: &Path, change: &Change) -> Result<()> {
+        match change {
+            Change::AddFile(path) => {
+                make_placeholder(local_dir, path)?;
+                self.online_files.insert(path.clone());
+            }
+            Change::AddFolder(path) => {
+                make_placeholder(local_dir, path)?;
+                self.closed_folders.insert(path.clone());
+            }
+            Change::Restore(path) => make_placeholder(local_dir, path)?,
+            Change::Open(path) => {
+                self.open_folders.insert(path.clone());
+            }
+            Change::Close(path) => {
+                make_placeholder(local_dir, path)?;
+                self.forget(path);
+                self.closed_folders.insert(path.clone());
+            }
+            Change::Gone(path) => {
+                remove_placeholder(local_dir, path)?;
+                remove_placeholders_under(local_dir, path)?;
+                self.forget(path);
+            }
+            Change::RealFile(path) => {
+                conflict_rename(local_dir, path)?;
+                make_placeholder(local_dir, path)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// True when `path` (NFC) is the folder `root` (NFC) or is in it. The root
+/// "" holds the top-level paths: the files in the root of the account.
+fn in_root(path: &str, root: &str) -> bool {
+    if root.is_empty() {
+        !path.is_empty() && !path.contains('/')
+    } else {
+        path == root || is_strictly_under(path, root)
+    }
+}
+
+/// The parent folder of `path` ("" for a top-level path).
+pub fn parent(path: &str) -> &str {
+    path.rsplit_once('/').map_or("", |(parent, _)| parent)
+}
+
+/// The changes that make the placeholders of the open `folder` match its
+/// online listing `listed`. `local` tells what is at a local path (any
+/// Unicode form). `was_local` is true for a file that was on this computer
+/// after the last sync: when it is missing now, the user deleted it, and
+/// bisync deletes it online, so it gets no placeholder.
+pub fn plan_folder(
+    state: &OnDemand,
+    folder: &str,
+    listed: &[Listed],
+    local: impl Fn(&str) -> Local,
+    was_local: impl Fn(&str) -> bool,
+) -> Vec<Change> {
+    let keys = |set: &BTreeSet<String>| -> HashSet<String> { set.iter().map(|p| nfc(p)).collect() };
+    let online = keys(&state.online_files);
+    let closed = keys(&state.closed_folders);
+    let open = keys(&state.open_folders);
+    // The root of the account: only its files are on demand. Its folders
+    // have their own state, and get no placeholders.
+    let files_only = folder.is_empty();
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for entry in listed {
+        let name = entry.name.as_str();
+        if files_only && entry.is_dir {
+            continue;
+        }
+        // A name with a separator, a placeholder online, or a system file is
+        // not shown. The filter rules exclude the last two too.
+        if name.is_empty()
+            || name.contains('/')
+            || name.ends_with(SUFFIX)
+            || crate::snapshot::is_junk(name)
+        {
+            continue;
+        }
+        let path = if files_only {
+            name.to_string()
+        } else {
+            format!("{folder}/{name}")
+        };
+        if !is_safe_relative(&path) {
+            continue;
+        }
+        let key = nfc(&path);
+        seen.insert(key.clone());
+        let placeholder = format!("{path}{SUFFIX}");
+        if entry.is_dir {
+            if closed.contains(&key) {
+                if local(&placeholder) == Local::Missing && local(&path) == Local::Missing {
+                    out.push(Change::Restore(path));
+                }
+            } else if open.contains(&key) {
+                if local(&path) == Local::Missing {
+                    out.push(Change::Close(path));
+                }
+            } else {
+                match local(&path) {
+                    Local::Folder => out.push(Change::Open(path)),
+                    Local::Missing => out.push(Change::AddFolder(path)),
+                    // A file where the folder is: bisync reports it.
+                    _ => {}
+                }
+            }
+        } else if online.contains(&key) {
+            match local(&path) {
+                Local::File => out.push(Change::RealFile(path)),
+                Local::Missing if local(&placeholder) == Local::Missing => {
+                    out.push(Change::Restore(path))
+                }
+                _ => {}
+            }
+        } else if local(&path) == Local::Missing && !was_local(&path) {
+            out.push(Change::AddFile(path));
+        }
+    }
+    // The known entries of this folder that are not online any more.
+    let folder_key = nfc(folder);
+    let folders = state.closed_folders.iter().chain(&state.open_folders);
+    let mut gone: Vec<&String> = state
+        .online_files
+        .iter()
+        .chain(folders.filter(|_| !files_only))
+        .filter(|p| nfc(parent(p)) == folder_key && !seen.contains(&nfc(p)))
+        .collect();
+    gone.sort();
+    gone.dedup();
+    out.extend(gone.into_iter().map(|p| Change::Gone(p.clone())));
+    out
+}
+
+/// What is at `path` in `local_dir`, in the NFC or the NFD form of its name.
+/// A link on the path gives `Local::Other`: DriveCraft does not follow it.
+pub fn local_kind(local_dir: &Path, path: &str) -> Local {
+    if !is_safe_relative(path) {
+        return Local::Other;
+    }
+    let mut forms = vec![nfc(path), nfd(path)];
+    forms.dedup();
+    for form in forms {
+        if link_on_path(local_dir, &form) {
+            return Local::Other;
+        }
+        match fs::symlink_metadata(local_dir.join(&form)) {
+            Ok(meta) if meta.is_dir() => return Local::Folder,
+            Ok(meta) if meta.is_file() && meta.len() == 0 && form.ends_with(SUFFIX) => {
+                return Local::Placeholder;
+            }
+            Ok(meta) if meta.is_file() => return Local::File,
+            Ok(_) => return Local::Other,
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(_) => return Local::Other,
+        }
+    }
+    Local::Missing
+}
+
+/// The files in the root of `local_dir`, without system files and
+/// placeholders. Links are not followed.
+pub fn local_root_files(local_dir: &Path) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(local_dir) else {
+        return Vec::new();
+    };
+    let mut out: Vec<String> = entries
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|name| !name.ends_with(SUFFIX) && !crate::snapshot::is_junk(name))
+        .collect();
+    out.sort();
+    out
+}
+
+/// True when the folder `path` (or the root, for "") holds a real file on
+/// this computer: a file that downloaded, or a new file. Placeholders,
+/// system files, and links do not count. It stops at the first file.
+pub fn has_real_files(local_dir: &Path, path: &str) -> bool {
+    if path.is_empty() {
+        return !local_root_files(local_dir).is_empty();
+    }
+    fn walk(dir: &Path) -> bool {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return false;
+        };
+        entries.flatten().any(|e| {
+            let Ok(kind) = e.file_type() else {
+                return false;
+            };
+            let name = e.file_name();
+            let name = name.to_string_lossy();
+            if kind.is_dir() {
+                walk(&e.path())
+            } else {
+                kind.is_file() && !name.ends_with(SUFFIX) && !crate::snapshot::is_junk(&name)
+            }
+        })
+    }
+    if !is_safe_relative(path) || link_on_path(local_dir, path) {
+        return false;
+    }
+    [nfc(path), nfd(path)]
+        .iter()
+        .any(|form| walk(&local_dir.join(form)))
+}
+
+/// True when the entry at `path` is not an empty file. An entry that
+/// DriveCraft cannot read counts as one with content.
+fn has_content(path: &Path) -> bool {
+    !fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.len() == 0)
+}
+
+/// The file system ID of the entry at `path`, without following a link.
+pub fn file_id(local_dir: &Path, path: &str) -> Option<FileId> {
+    if !is_safe_relative(path) {
+        return None;
+    }
+    let mut forms = vec![nfc(path), nfd(path)];
+    forms.dedup();
+    forms.into_iter().find_map(|form| {
+        if link_on_path(local_dir, &form) {
+            return None;
+        }
+        id_of(&local_dir.join(form))
+    })
+}
+
+fn created(meta: &fs::Metadata) -> Option<i128> {
+    let time = meta.created().ok()?;
+    let since = time.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some(since.as_nanos() as i128)
+}
+
+#[cfg(unix)]
+fn id_of(path: &Path) -> Option<FileId> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = fs::symlink_metadata(path).ok()?;
+    if meta.file_type().is_symlink() {
+        return None;
+    }
+    Some(FileId {
+        dev: meta.dev(),
+        ino: meta.ino(),
+        created: created(&meta),
+    })
+}
+
+#[cfg(windows)]
+fn id_of(path: &Path) -> Option<FileId> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if meta.file_type().is_symlink() {
+        return None;
+    }
+    let handle = winapi_util::Handle::from_path_any(path).ok()?;
+    let info = winapi_util::file::information(&handle).ok()?;
+    Some(FileId {
+        dev: info.volume_serial_number(),
+        ino: info.file_index(),
+        created: created(&meta),
+    })
+}
+
+#[cfg(not(any(unix, windows)))]
+fn id_of(_path: &Path) -> Option<FileId> {
+    None
+}
+
+/// The file system IDs of the folders and of the empty files in
+/// `local_dir`, with their paths and if they are folders. Links are not
+/// followed.
+fn index_ids(local_dir: &Path) -> HashMap<FileId, (String, bool)> {
+    fn walk(dir: &Path, prefix: &str, out: &mut HashMap<FileId, (String, bool)>) {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            let rel = if prefix.is_empty() {
+                name
+            } else {
+                format!("{prefix}/{name}")
+            };
+            if kind.is_dir() {
+                if let Some(id) = id_of(&entry.path()) {
+                    out.insert(id, (rel.clone(), true));
+                }
+                walk(&entry.path(), &rel, out);
+            } else if kind.is_file()
+                && entry.metadata().is_ok_and(|m| m.len() == 0)
+                && let Some(id) = id_of(&entry.path())
+            {
+                out.insert(id, (rel, false));
+            }
+        }
+    }
+    let mut out = HashMap::new();
+    walk(local_dir, "", &mut out);
+    out
+}
+
+/// Removes the empty file at `path` (a placeholder without its suffix),
+/// when it is still empty. Another file stays and gives an error.
+pub fn remove_empty_file(local_dir: &Path, path: &str) -> Result<()> {
+    let (dir, name) = open_parent(local_dir, path)?;
+    let existing = existing_name(&dir, &name).ok_or(ErrorKind::NotFound)?;
+    let meta = dir.symlink_metadata(&existing)?;
+    if !meta.is_file() || meta.len() != 0 {
+        return Err(ErrorKind::AlreadyExists.into());
+    }
+    dir.remove_file(&existing)
+}
+
+/// True for a provider whose deletes go to an online trash, so that the
+/// user can get a file back: there, DriveCraft deletes a few files online
+/// without a question. Others (SFTP, S3, and the providers that DriveCraft
+/// does not know well) always ask.
+pub fn has_online_trash(backend: &str) -> bool {
+    matches!(
+        backend,
+        "onedrive" | "drive" | "dropbox" | "box" | "pcloud" | "kdrive" | "yandex" | "mega"
+    )
+}
+
+/// Opens the parent folder of `path` in `local_dir`, from the local folder
+/// down, without following a link. Returns the folder handle and the name.
+fn open_parent(local_dir: &Path, path: &str) -> Result<(Dir, String)> {
+    if !is_safe_relative(path) {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    let mut dir = Dir::open_ambient_dir(local_dir, ambient_authority())?;
+    let parts: Vec<&str> = path.split('/').collect();
+    let (name, parents) = parts.split_last().ok_or(ErrorKind::InvalidInput)?;
+    for part in parents {
+        dir = open_dir_nofollow(&dir, part.as_ref())?;
+    }
+    Ok((dir, name.to_string()))
+}
+
+/// The name of an existing local entry in `dir`: `name` in the NFC or the
+/// NFD form.
+fn existing_name(dir: &Dir, name: &str) -> Option<String> {
+    let mut forms = vec![nfc(name), nfd(name)];
+    forms.dedup();
+    forms
+        .into_iter()
+        .find(|form| dir.symlink_metadata(form).is_ok())
+}
+
+/// Makes the placeholder of `path` (an empty file `path.drivecraft`). An
+/// existing placeholder is no error; another entry with that name is.
+pub fn make_placeholder(local_dir: &Path, path: &str) -> Result<()> {
+    let (dir, name) = open_parent(local_dir, path)?;
+    let placeholder = format!("{name}{SUFFIX}");
+    if let Some(existing) = existing_name(&dir, &placeholder) {
+        let meta = dir.symlink_metadata(&existing)?;
+        return if meta.is_file() && meta.len() == 0 {
+            Ok(())
+        } else {
+            Err(ErrorKind::AlreadyExists.into())
+        };
+    }
+    dir.open_with(
+        &placeholder,
+        OpenOptions::new().write(true).create_new(true),
+    )?;
+    Ok(())
+}
+
+/// Removes the placeholder of `path`, if it is one: an empty file. A
+/// missing placeholder is no error. Another entry stays and gives an error.
+pub fn remove_placeholder(local_dir: &Path, path: &str) -> Result<()> {
+    let (dir, name) = match open_parent(local_dir, path) {
+        Ok(found) => found,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    let Some(placeholder) = existing_name(&dir, &format!("{name}{SUFFIX}")) else {
+        return Ok(());
+    };
+    let meta = dir.symlink_metadata(&placeholder)?;
+    if !meta.is_file() || meta.len() != 0 {
+        return Err(ErrorKind::AlreadyExists.into());
+    }
+    dir.remove_file(&placeholder)
+}
+
+/// Removes the placeholders (empty `*.drivecraft` files) in the folder
+/// `path` and in its subfolders, and then the folders that are empty. Any
+/// other file stays, and a link is not followed. A missing folder is no
+/// error.
+pub fn remove_placeholders_under(local_dir: &Path, path: &str) -> Result<()> {
+    let (parent, name) = match open_parent(local_dir, path) {
+        Ok(found) => found,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    let Some(name) = existing_name(&parent, &name) else {
+        return Ok(());
+    };
+    if !parent.symlink_metadata(&name)?.is_dir() {
+        return Ok(());
+    }
+    fn clean(parent: &Dir, name: &str) -> Result<()> {
+        {
+            let dir = open_dir_nofollow(parent, name.as_ref())?;
+            for entry in dir.entries()? {
+                let entry = entry?;
+                let kind = entry.file_type()?;
+                let Ok(child) = entry.file_name().into_string() else {
+                    continue;
+                };
+                if kind.is_dir() {
+                    clean(&dir, &child)?;
+                } else if kind.is_file()
+                    && child.ends_with(SUFFIX)
+                    && dir.symlink_metadata(&child)?.len() == 0
+                {
+                    dir.remove_file(&child)?;
+                }
+            }
+        }
+        // Only an empty folder goes. A folder with other files stays.
+        let _ = parent.remove_dir(name);
+        Ok(())
+    }
+    clean(&parent, &name)
+}
+
+/// The name of the conflict copy of `name`, number `n`: `report.pdf` gives
+/// `report.conflict1.pdf`, as bisync names its conflict copies.
+pub fn conflict_name(name: &str, n: u32) -> String {
+    match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => format!("{stem}.conflict{n}.{ext}"),
+        _ => format!("{name}.conflict{n}"),
+    }
+}
+
+/// Gives the local file at `path` the first free conflict name, so that it
+/// syncs as a new file. Returns the new path.
+pub fn conflict_rename(local_dir: &Path, path: &str) -> Result<String> {
+    let (dir, name) = open_parent(local_dir, path)?;
+    let existing = existing_name(&dir, &name).ok_or(ErrorKind::NotFound)?;
+    let free = (1..1000)
+        .map(|n| conflict_name(&existing, n))
+        .find(|candidate| existing_name(&dir, candidate).is_none())
+        .ok_or(ErrorKind::AlreadyExists)?;
+    dir.rename(&existing, &dir, &free)?;
+    let parent = parent(path);
+    Ok(if parent.is_empty() {
+        free
+    } else {
+        format!("{parent}/{free}")
+    })
+}
+
+/// The local path of the download of `path` before it is complete.
+pub fn partial_path(path: &str) -> String {
+    let name = path.rsplit_once('/').map_or(path, |(_, name)| name);
+    let partial = format!(".{name}{PARTIAL}{SUFFIX}");
+    match parent(path) {
+        "" => partial,
+        parent => format!("{parent}/{partial}"),
+    }
+}
+
+/// Moves a complete download (`partial_path`) to `path`, and removes the
+/// placeholder. A real local file at `path` first gets a conflict name, so
+/// the download never overwrites a local file.
+pub fn finish_download(local_dir: &Path, path: &str) -> Result<()> {
+    if local_kind(local_dir, path) == Local::File {
+        conflict_rename(local_dir, path)?;
+    }
+    let (dir, name) = open_parent(local_dir, path)?;
+    if existing_name(&dir, &name).is_some() {
+        return Err(ErrorKind::AlreadyExists.into());
+    }
+    let partial = format!(".{name}{PARTIAL}{SUFFIX}");
+    dir.rename(&partial, &dir, &name)?;
+    remove_placeholder(local_dir, path)
+}
+
+/// Removes a download that did not complete. A missing file is no error.
+pub fn remove_partial(local_dir: &Path, path: &str) {
+    if let Ok((dir, name)) = open_parent(local_dir, path) {
+        let _ = dir.remove_file(format!(".{name}{PARTIAL}{SUFFIX}"));
+    }
+}
+
+/// Makes the real folder of a closed folder. An existing folder is no
+/// error (a crash after an earlier open); another entry with the name is.
+pub fn make_folder(local_dir: &Path, path: &str) -> Result<()> {
+    let (dir, name) = open_parent(local_dir, path)?;
+    match existing_name(&dir, &name) {
+        Some(existing) if dir.symlink_metadata(&existing)?.is_dir() => Ok(()),
+        Some(_) => Err(ErrorKind::AlreadyExists.into()),
+        None => dir.create_dir(&name),
+    }
+}
+
+/// The size and the modification time of a local file. "Free up space"
+/// compares them just before the delete, so a file that changed after the
+/// hash check stays.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stamp {
+    pub len: u64,
+    pub modified: Option<std::time::SystemTime>,
+}
+
+/// The stamp of the regular file at `path`, or None for a missing path,
+/// another kind of entry, or a link on the path.
+pub fn stamp(local_dir: &Path, path: &str) -> Option<Stamp> {
+    let (dir, name) = open_parent(local_dir, path).ok()?;
+    let name = existing_name(&dir, &name)?;
+    let meta = dir.symlink_metadata(&name).ok()?;
+    meta.is_file().then(|| Stamp {
+        len: meta.len(),
+        modified: meta.modified().ok().map(|t| t.into_std()),
+    })
+}
+
+/// The real files at `path`: the file itself, or each file in the folder
+/// and its subfolders. Placeholders, system files, links, and entries that
+/// DriveCraft cannot read are not listed. The paths have the local names.
+pub fn local_files_under(local_dir: &Path, path: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    if path.is_empty() {
+        return local_root_files(local_dir);
+    }
+    match local_kind(local_dir, path) {
+        Local::File => out.push(path.to_string()),
+        Local::Folder => {
+            fn walk(local_dir: &Path, path: &str, out: &mut Vec<String>) {
+                let Ok((parent, name)) = open_parent(local_dir, path) else {
+                    return;
+                };
+                let Some(name) = existing_name(&parent, &name) else {
+                    return;
+                };
+                let Ok(dir) = open_dir_nofollow(&parent, name.as_ref()) else {
+                    return;
+                };
+                let Ok(entries) = dir.entries() else {
+                    return;
+                };
+                let mut names: Vec<(String, bool)> = entries
+                    .flatten()
+                    .filter_map(|entry| {
+                        let kind = entry.file_type().ok()?;
+                        let child = entry.file_name().into_string().ok()?;
+                        if kind.is_symlink() || crate::snapshot::is_junk(&child) {
+                            return None;
+                        }
+                        if kind.is_dir() {
+                            Some((child, true))
+                        } else if kind.is_file() && !child.ends_with(SUFFIX) {
+                            Some((child, false))
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                names.sort();
+                for (child, is_dir) in names {
+                    let child = format!("{path}/{child}");
+                    if is_dir {
+                        walk(local_dir, &child, out);
+                    } else {
+                        out.push(child);
+                    }
+                }
+            }
+            walk(local_dir, path, &mut out);
+        }
+        _ => {}
+    }
+    out
+}
+
+/// Replaces the local file at `path` with its placeholder, when its stamp
+/// is still `expected`. Returns false, and changes nothing, when the file
+/// changed. The caller must add the rule of the file first: a crash after
+/// the delete then leaves a file that is only online, not a local delete
+/// that the next sync copies online.
+pub fn free_file(local_dir: &Path, path: &str, expected: Stamp) -> Result<bool> {
+    if stamp(local_dir, path) != Some(expected) {
+        return Ok(false);
+    }
+    let (dir, name) = open_parent(local_dir, path)?;
+    let existing = existing_name(&dir, &name).ok_or(ErrorKind::NotFound)?;
+    dir.remove_file(&existing)?;
+    make_placeholder(local_dir, path)?;
+    Ok(true)
+}
+
+/// The path from the root of an account to `file`, a local path in
+/// `local_dir`, with "/" separators. None when the file is not in the folder.
+pub fn relative(local_dir: &Path, file: &Path) -> Option<String> {
+    let base: Vec<String> = local_dir
+        .components()
+        .map(|c| nfc(&c.as_os_str().to_string_lossy()))
+        .collect();
+    let parts: Vec<String> = file
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    if parts.len() <= base.len()
+        || parts
+            .iter()
+            .zip(&base)
+            .any(|(part, base)| nfc(part) != *base)
+    {
+        return None;
+    }
+    let rel = parts[base.len()..].join("/");
+    is_safe_relative(&rel).then_some(rel)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("drivecraft-ondemand-{name}"));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn file(name: &str) -> Listed {
+        Listed {
+            name: name.into(),
+            is_dir: false,
+        }
+    }
+
+    fn folder(name: &str) -> Listed {
+        Listed {
+            name: name.into(),
+            is_dir: true,
+        }
+    }
+
+    fn state(open: &[&str], online: &[&str], closed: &[&str]) -> OnDemand {
+        let set = |items: &[&str]| items.iter().map(|s| s.to_string()).collect();
+        OnDemand {
+            open_folders: set(open),
+            online_files: set(online),
+            closed_folders: set(closed),
+            ..OnDemand::default()
+        }
+    }
+
+    fn roots(names: &[&str]) -> BTreeSet<String> {
+        names.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// A local folder with the placeholders and open folders of `s`, and
+    /// their IDs recorded.
+    fn folder_of(name: &str, s: &mut OnDemand) -> PathBuf {
+        let dir = temp(name);
+        for open in &s.open_folders {
+            fs::create_dir_all(dir.join(open)).unwrap();
+        }
+        for path in s.online_files.iter().chain(&s.closed_folders) {
+            make_placeholder(&dir, path).unwrap();
+        }
+        let r = s
+            .open_folders
+            .iter()
+            .filter(|p| !p.contains('/'))
+            .cloned()
+            .collect();
+        s.record_ids(&dir, &r);
+        dir
+    }
+
+    #[test]
+    fn a_renamed_or_moved_placeholder_is_found_by_its_id() {
+        let mut s = state(
+            &["Photos", "Photos/2019"],
+            &["Photos/a.jpg", "Photos/b.jpg"],
+            &["Photos/Old"],
+        );
+        let dir = folder_of("detect-move", &mut s);
+        fs::rename(
+            dir.join("Photos/a.jpg.drivecraft"),
+            dir.join("Photos/2019/beach.jpg.drivecraft"),
+        )
+        .unwrap();
+        fs::rename(
+            dir.join("Photos/Old.drivecraft"),
+            dir.join("Photos/Older.drivecraft"),
+        )
+        .unwrap();
+        fs::rename(
+            dir.join("Photos/b.jpg.drivecraft"),
+            dir.join("Photos/b.jpg"),
+        )
+        .unwrap();
+        assert_eq!(
+            s.detect(&dir, &roots(&["Photos"])),
+            vec![
+                Found::Moved {
+                    from: "Photos/Old".into(),
+                    to: "Photos/Older".into(),
+                    folder: true
+                },
+                Found::Moved {
+                    from: "Photos/a.jpg".into(),
+                    to: "Photos/2019/beach.jpg".into(),
+                    folder: false
+                },
+                Found::Unsuffixed {
+                    from: "Photos/b.jpg".into(),
+                    to: "Photos/b.jpg".into()
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_renamed_open_folder_moves_with_its_content() {
+        let mut s = state(&["Photos", "Photos/2019"], &["Photos/2019/x.jpg"], &[]);
+        let dir = folder_of("detect-folder", &mut s);
+        fs::rename(dir.join("Photos/2019"), dir.join("Photos/Summer")).unwrap();
+        assert_eq!(
+            s.detect(&dir, &roots(&["Photos"])),
+            vec![Found::Moved {
+                from: "Photos/2019".into(),
+                to: "Photos/Summer".into(),
+                folder: true
+            }]
+        );
+        s.rename("Photos/2019", "Photos/Summer");
+        assert_eq!(s, {
+            let mut expected = state(&["Photos", "Photos/Summer"], &["Photos/Summer/x.jpg"], &[]);
+            expected.ids = s.ids.clone();
+            expected
+        });
+        assert!(s.ids.contains_key("Photos/Summer/x.jpg"));
+    }
+
+    #[test]
+    fn only_a_placeholder_with_an_id_counts_as_deleted() {
+        let mut s = state(&["Photos"], &["Photos/a.jpg"], &["Photos/Old"]);
+        let dir = folder_of("detect-delete", &mut s);
+        s.online_files.insert("Photos/new.jpg".into()); // No ID yet.
+        fs::remove_file(dir.join("Photos/a.jpg.drivecraft")).unwrap();
+        fs::remove_file(dir.join("Photos/Old.drivecraft")).unwrap();
+        assert_eq!(
+            s.detect(&dir, &roots(&["Photos"])),
+            vec![
+                Found::Deleted {
+                    path: "Photos/Old".into(),
+                    folder: true
+                },
+                Found::Deleted {
+                    path: "Photos/a.jpg".into(),
+                    folder: false
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn an_old_id_or_a_real_file_is_never_a_delete() {
+        let mut s = state(
+            &["Photos"],
+            &["Photos/a.jpg", "Photos/b.jpg", "Photos/c.jpg"],
+            &[],
+        );
+        let dir = folder_of("detect-old-id", &mut s);
+        // a.jpg downloaded: its rule went, but its ID stayed.
+        fs::remove_file(dir.join("Photos/a.jpg.drivecraft")).unwrap();
+        fs::write(dir.join("Photos/a.jpg"), b"downloaded").unwrap();
+        s.online_files.remove("Photos/a.jpg");
+        // b.jpg downloaded while its rule is still there.
+        fs::remove_file(dir.join("Photos/b.jpg.drivecraft")).unwrap();
+        fs::write(dir.join("Photos/b.jpg"), b"downloaded").unwrap();
+        // c.jpg has the ID of its placeholder (on Linux, a new file can get
+        // the inode number of a deleted one), but it has content.
+        fs::rename(
+            dir.join("Photos/c.jpg.drivecraft"),
+            dir.join("Photos/c.jpg"),
+        )
+        .unwrap();
+        fs::write(dir.join("Photos/c.jpg"), b"downloaded").unwrap();
+        assert_eq!(
+            file_id(&dir, "Photos/c.jpg"),
+            s.ids.get("Photos/c.jpg").copied()
+        );
+        assert!(s.detect(&dir, &roots(&["Photos"])).is_empty());
+    }
+
+    #[test]
+    fn the_root_plans_only_its_files() {
+        let s = state(&["Photos"], &["old.txt", "Photos/a.jpg"], &[]);
+        let listed = [
+            Listed {
+                name: "Photos".into(),
+                is_dir: true,
+            },
+            Listed {
+                name: "Music".into(),
+                is_dir: true,
+            },
+            Listed {
+                name: "new.zip".into(),
+                is_dir: false,
+            },
+        ];
+        let plan = plan_folder(&s, "", &listed, |_| Local::Missing, |_| false);
+        assert_eq!(
+            plan,
+            vec![
+                Change::AddFile("new.zip".into()),
+                Change::Gone("old.txt".into())
+            ]
+        );
+    }
+
+    #[test]
+    fn the_root_keeps_its_files_and_finds_their_renames() {
+        let mut s = state(&["Photos"], &["a.zip", "Photos/b.jpg", "Docs/c.txt"], &[]);
+        s.keep_roots(&roots(&["", "Photos"]));
+        assert_eq!(s, state(&["Photos"], &["Photos/b.jpg", "a.zip"], &[]));
+        let dir = folder_of("root-files", &mut s);
+        s.record_ids(&dir, &roots(&["", "Photos"]));
+        fs::rename(
+            dir.join("a.zip.drivecraft"),
+            dir.join("Photos/a.zip.drivecraft"),
+        )
+        .unwrap();
+        assert_eq!(
+            s.detect(&dir, &roots(&["", "Photos"])),
+            vec![Found::Moved {
+                from: "a.zip".into(),
+                to: "Photos/a.zip".into(),
+                folder: false
+            }]
+        );
+        // Without the root, the files in the root go from the state.
+        s.keep_roots(&roots(&["Photos"]));
+        assert_eq!(s.placeholder("a.zip"), None);
+    }
+
+    #[test]
+    fn real_files_count_and_placeholders_do_not() {
+        let dir = temp("real-files");
+        fs::create_dir_all(dir.join("Photos/2019")).unwrap();
+        make_placeholder(&dir, "Photos/a.jpg").unwrap();
+        make_placeholder(&dir, "b.zip").unwrap();
+        fs::write(dir.join(".DS_Store"), b"junk").unwrap();
+        assert!(!has_real_files(&dir, "Photos"));
+        assert!(!has_real_files(&dir, ""));
+        fs::write(dir.join("Photos/2019/c.jpg"), b"c").unwrap();
+        fs::write(dir.join("d.txt"), b"d").unwrap();
+        assert!(has_real_files(&dir, "Photos"));
+        assert!(has_real_files(&dir, ""));
+        assert_eq!(local_files_under(&dir, ""), vec!["d.txt".to_string()]);
+    }
+
+    #[test]
+    fn a_missing_root_deletes_nothing() {
+        let mut s = state(&["Photos"], &["Photos/a.jpg"], &[]);
+        let dir = folder_of("detect-root", &mut s);
+        fs::remove_dir_all(dir.join("Photos")).unwrap();
+        assert!(s.detect(&dir, &roots(&["Photos"])).is_empty());
+    }
+
+    #[test]
+    fn free_file_keeps_a_file_that_changed() {
+        let dir = temp("free");
+        fs::create_dir(dir.join("Photos")).unwrap();
+        fs::write(dir.join("Photos/a.jpg"), b"photo").unwrap();
+        let before = stamp(&dir, "Photos/a.jpg").unwrap();
+        fs::write(dir.join("Photos/a.jpg"), b"changed photo").unwrap();
+        assert!(!free_file(&dir, "Photos/a.jpg", before).unwrap());
+        assert!(dir.join("Photos/a.jpg").exists());
+        let now = stamp(&dir, "Photos/a.jpg").unwrap();
+        assert!(free_file(&dir, "Photos/a.jpg", now).unwrap());
+        assert!(!dir.join("Photos/a.jpg").exists());
+        assert_eq!(
+            local_kind(&dir, "Photos/a.jpg.drivecraft"),
+            Local::Placeholder
+        );
+    }
+
+    #[test]
+    fn local_files_under_lists_real_files_only() {
+        let dir = temp("under");
+        fs::create_dir_all(dir.join("Photos/2019")).unwrap();
+        fs::write(dir.join("Photos/a.jpg"), b"a").unwrap();
+        fs::write(dir.join("Photos/2019/b.jpg"), b"b").unwrap();
+        fs::write(dir.join("Photos/.DS_Store"), b"junk").unwrap();
+        make_placeholder(&dir, "Photos/c.jpg").unwrap();
+        assert_eq!(
+            local_files_under(&dir, "Photos"),
+            vec!["Photos/2019/b.jpg".to_string(), "Photos/a.jpg".into()]
+        );
+        assert_eq!(
+            local_files_under(&dir, "Photos/a.jpg"),
+            vec!["Photos/a.jpg".to_string()]
+        );
+    }
+
+    #[test]
+    fn rules_exclude_placeholders_files_and_closed_folders_in_both_forms() {
+        let s = state(
+            &["Photos"],
+            &["Photos/a [1].jpg", "Photos/è.jpg"],
+            &["Photos/2019"],
+        );
+        assert_eq!(
+            s.exclude_rules(),
+            vec![
+                "*.drivecraft".to_string(),
+                "/Photos/a \\[1\\].jpg".into(),
+                "/Photos/è.jpg".into(),
+                format!("/Photos/{}", nfd("è.jpg")),
+                "/Photos/2019/**".into(),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_new_online_entry_gets_a_placeholder() {
+        let s = state(&["Photos"], &[], &[]);
+        let plan = plan_folder(
+            &s,
+            "Photos",
+            &[file("a.jpg"), folder("2019")],
+            |_| Local::Missing,
+            |_| false,
+        );
+        assert_eq!(
+            plan,
+            vec![
+                Change::AddFile("Photos/a.jpg".into()),
+                Change::AddFolder("Photos/2019".into())
+            ]
+        );
+    }
+
+    #[test]
+    fn a_synced_file_or_a_local_folder_gets_no_placeholder() {
+        let s = state(&["Photos"], &[], &[]);
+        let local = |p: &str| match p {
+            "Photos/a.jpg" => Local::File,
+            "Photos/Work" => Local::Folder,
+            _ => Local::Missing,
+        };
+        let plan = plan_folder(
+            &s,
+            "Photos",
+            &[file("a.jpg"), folder("Work"), file("deleted.jpg")],
+            local,
+            |p| p == "Photos/deleted.jpg",
+        );
+        // A file that the user deleted after the last sync gets no
+        // placeholder: bisync deletes it online.
+        assert_eq!(plan, vec![Change::Open("Photos/Work".into())]);
+    }
+
+    #[test]
+    fn a_real_file_at_an_excluded_path_gets_a_conflict_name() {
+        let s = state(&["Photos"], &["Photos/a.jpg"], &[]);
+        let local = |p: &str| match p {
+            "Photos/a.jpg" => Local::File,
+            _ => Local::Placeholder,
+        };
+        let plan = plan_folder(&s, "Photos", &[file("a.jpg")], local, |_| false);
+        assert_eq!(plan, vec![Change::RealFile("Photos/a.jpg".into())]);
+    }
+
+    #[test]
+    fn a_missing_placeholder_comes_back_and_nothing_is_deleted_online() {
+        let s = state(&["Photos"], &["Photos/a.jpg"], &["Photos/2019"]);
+        let plan = plan_folder(
+            &s,
+            "Photos",
+            &[file("a.jpg"), folder("2019")],
+            |_| Local::Missing,
+            |_| false,
+        );
+        assert_eq!(
+            plan,
+            vec![
+                Change::Restore("Photos/a.jpg".into()),
+                Change::Restore("Photos/2019".into())
+            ]
+        );
+    }
+
+    #[test]
+    fn an_open_folder_that_the_user_removed_closes() {
+        let s = state(&["Photos", "Photos/2019"], &[], &[]);
+        let plan = plan_folder(
+            &s,
+            "Photos",
+            &[folder("2019")],
+            |_| Local::Missing,
+            |_| false,
+        );
+        assert_eq!(plan, vec![Change::Close("Photos/2019".into())]);
+    }
+
+    #[test]
+    fn entries_that_are_gone_online_lose_their_placeholder() {
+        let s = state(
+            &["Photos", "Photos/Old"],
+            &["Photos/a.jpg", "Photos/Old/b.jpg", "Other/c.jpg"],
+            &["Photos/2019"],
+        );
+        let plan = plan_folder(&s, "Photos", &[], |_| Local::Placeholder, |_| false);
+        assert_eq!(
+            plan,
+            vec![
+                Change::Gone("Photos/2019".into()),
+                Change::Gone("Photos/Old".into()),
+                Change::Gone("Photos/a.jpg".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn names_compare_in_nfc() {
+        let s = state(&["Photos"], &[&nfd("Photos/è.jpg")], &[]);
+        let plan = plan_folder(
+            &s,
+            "Photos",
+            &[file("è.jpg")],
+            |_| Local::Placeholder,
+            |_| false,
+        );
+        assert!(plan.is_empty(), "{plan:?}");
+        assert_eq!(
+            s.placeholder("Photos/è.jpg"),
+            Some(Placeholder::File(nfd("Photos/è.jpg")))
+        );
+    }
+
+    #[test]
+    fn unsafe_and_special_online_names_are_skipped() {
+        let s = state(&["Photos"], &[], &[]);
+        let plan = plan_folder(
+            &s,
+            "Photos",
+            &[
+                file(".."),
+                file("x.drivecraft"),
+                file(".DS_Store"),
+                file(""),
+            ],
+            |_| Local::Missing,
+            |_| false,
+        );
+        assert!(plan.is_empty(), "{plan:?}");
+    }
+
+    #[test]
+    fn placeholders_are_made_and_removed_only_when_empty() {
+        let dir = temp("placeholders");
+        fs::create_dir(dir.join("Photos")).unwrap();
+        make_placeholder(&dir, "Photos/a.jpg").unwrap();
+        make_placeholder(&dir, "Photos/a.jpg").unwrap(); // It exists: no error.
+        assert_eq!(
+            local_kind(&dir, "Photos/a.jpg.drivecraft"),
+            Local::Placeholder
+        );
+        fs::write(dir.join("Photos/b.jpg.drivecraft"), b"data").unwrap();
+        assert!(make_placeholder(&dir, "Photos/b.jpg").is_err());
+        assert!(remove_placeholder(&dir, "Photos/b.jpg").is_err());
+        assert!(dir.join("Photos/b.jpg.drivecraft").exists());
+        remove_placeholder(&dir, "Photos/a.jpg").unwrap();
+        assert_eq!(local_kind(&dir, "Photos/a.jpg.drivecraft"), Local::Missing);
+        remove_placeholder(&dir, "Photos/missing.jpg").unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn no_operation_follows_a_link() {
+        let dir = temp("links");
+        let outside = temp("links-outside");
+        std::os::unix::fs::symlink(&outside, dir.join("Photos")).unwrap();
+        assert!(make_placeholder(&dir, "Photos/a.jpg").is_err());
+        assert_eq!(local_kind(&dir, "Photos/a.jpg"), Local::Other);
+        fs::write(outside.join("a.jpg.drivecraft"), b"").unwrap();
+        assert!(remove_placeholder(&dir, "Photos/a.jpg").is_err());
+        assert!(outside.join("a.jpg.drivecraft").exists());
+    }
+
+    #[test]
+    fn a_download_never_overwrites_a_local_file() {
+        let dir = temp("download");
+        fs::create_dir(dir.join("Photos")).unwrap();
+        make_placeholder(&dir, "Photos/a.jpg").unwrap();
+        fs::write(dir.join("Photos/a.jpg"), b"saved here").unwrap();
+        fs::write(dir.join(partial_path("Photos/a.jpg")), b"online").unwrap();
+        finish_download(&dir, "Photos/a.jpg").unwrap();
+        assert_eq!(fs::read(dir.join("Photos/a.jpg")).unwrap(), b"online");
+        assert_eq!(
+            fs::read(dir.join("Photos/a.conflict1.jpg")).unwrap(),
+            b"saved here"
+        );
+        assert_eq!(local_kind(&dir, "Photos/a.jpg.drivecraft"), Local::Missing);
+        assert_eq!(
+            local_kind(&dir, &partial_path("Photos/a.jpg")),
+            Local::Missing
+        );
+    }
+
+    #[test]
+    fn removing_placeholders_keeps_other_files() {
+        let dir = temp("clean");
+        fs::create_dir_all(dir.join("Photos/Old/Deep")).unwrap();
+        make_placeholder(&dir, "Photos/Old/a.jpg").unwrap();
+        make_placeholder(&dir, "Photos/Old/Deep/b.jpg").unwrap();
+        fs::create_dir_all(dir.join("Photos/Empty")).unwrap();
+        make_placeholder(&dir, "Photos/Empty/c.jpg").unwrap();
+        fs::write(dir.join("Photos/Old/mine.txt"), b"mine").unwrap();
+        remove_placeholders_under(&dir, "Photos/Old").unwrap();
+        remove_placeholders_under(&dir, "Photos/Empty").unwrap();
+        assert!(dir.join("Photos/Old/mine.txt").exists());
+        assert!(!dir.join("Photos/Old/a.jpg.drivecraft").exists());
+        assert!(!dir.join("Photos/Old/Deep").exists());
+        assert!(!dir.join("Photos/Empty").exists());
+    }
+
+    #[test]
+    fn apply_updates_the_state_and_the_folder() {
+        let dir = temp("apply");
+        fs::create_dir(dir.join("Photos")).unwrap();
+        let mut s = state(&["Photos"], &[], &[]);
+        for change in [
+            Change::AddFile("Photos/a.jpg".into()),
+            Change::AddFolder("Photos/2019".into()),
+        ] {
+            s.apply(&dir, &change).unwrap();
+        }
+        assert_eq!(s, state(&["Photos"], &["Photos/a.jpg"], &["Photos/2019"]));
+        assert!(dir.join("Photos/2019.drivecraft").exists());
+        s.apply(&dir, &Change::Gone("Photos/2019".into())).unwrap();
+        assert!(!dir.join("Photos/2019.drivecraft").exists());
+        assert_eq!(s, state(&["Photos"], &["Photos/a.jpg"], &[]));
+    }
+
+    #[test]
+    fn keep_roots_drops_other_folders_and_opens_the_roots() {
+        let mut s = state(&["Old"], &["Old/a.jpg", "Photos/b.jpg"], &[]);
+        s.keep_roots(&["Photos".to_string()].into());
+        assert_eq!(s, state(&["Photos"], &["Photos/b.jpg"], &[]));
+    }
+
+    #[test]
+    fn a_path_in_the_folder_is_relative_to_it() {
+        let base = Path::new("/home/me/DriveCraft/OneDrive");
+        assert_eq!(
+            relative(
+                base,
+                Path::new("/home/me/DriveCraft/OneDrive/Photos/a.jpg.drivecraft")
+            ),
+            Some("Photos/a.jpg.drivecraft".into())
+        );
+        assert_eq!(relative(base, Path::new("/home/me/Other/a.jpg")), None);
+        assert_eq!(relative(base, base), None);
+    }
+
+    #[test]
+    fn conflict_names_keep_the_extension() {
+        assert_eq!(conflict_name("report.pdf", 1), "report.conflict1.pdf");
+        assert_eq!(conflict_name("README", 2), "README.conflict2");
+        assert_eq!(conflict_name(".bashrc", 1), ".bashrc.conflict1");
+        assert_eq!(
+            partial_path("Photos/a.jpg"),
+            "Photos/.a.jpg.partial.drivecraft"
+        );
+    }
+}

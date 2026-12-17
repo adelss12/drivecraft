@@ -107,6 +107,8 @@ pub fn vendor(endpoint: &str) -> &'static str {
         "DigitalOcean"
     } else if ends(".scw.cloud") {
         "Scaleway"
+    } else if ends(".s3.synologyc2.net") {
+        "Synology"
     } else {
         "Other"
     }
@@ -133,6 +135,8 @@ pub fn region_of(endpoint: &str) -> Option<String> {
         "Hetzner" | "DigitalOcean" => at(parts.len() - 3),
         // s3.fr-par.scw.cloud.
         "Scaleway" => at(parts.len() - 3),
+        // eu-002.s3.synologyc2.net (Synology C2 Object Storage).
+        "Synology" => at(parts.len() - 4),
         // s3.us-west-004.backblazeb2.com.
         _ if host.ends_with(".backblazeb2.com") && parts.len() == 4 => at(1),
         _ => None,
@@ -285,6 +289,16 @@ mod tests {
                 Some("fra1"),
             ),
             ("https://s3.fr-par.scw.cloud", "Scaleway", Some("fr-par")),
+            (
+                "https://eu-002.s3.synologyc2.net",
+                "Synology",
+                Some("eu-002"),
+            ),
+            (
+                "https://us-001.s3.synologyc2.net",
+                "Synology",
+                Some("us-001"),
+            ),
             (
                 "https://s3.us-west-004.backblazeb2.com",
                 "Other",

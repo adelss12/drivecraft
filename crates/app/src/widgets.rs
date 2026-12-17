@@ -79,9 +79,10 @@ pub fn list_card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> InnerRespons
 /// The title row of a card: an icon, a title, and an optional subtitle.
 pub fn card_title(ui: &mut Ui, icon: &str, title: &str, subtitle: Option<&str>) {
     let t = Tokens::of(ui);
-    ui.horizontal(|ui| {
+    ui.horizontal_top(|ui| {
         ui.label(RichText::new(icon).font(icon_font(16.0)).color(t.icon));
-        ui.label(RichText::new(title).font(semibold(14.0)).color(t.text));
+        // A long title (some languages) wraps in the card.
+        ui.add(egui::Label::new(RichText::new(title).font(semibold(14.0)).color(t.text)).wrap());
     });
     if let Some(sub) = subtitle {
         ui.label(RichText::new(sub).font(regular(12.5)).color(t.text_dim));
@@ -230,18 +231,6 @@ fn lerp_color(a: Color32, b: Color32, f: f32) -> Color32 {
         l(a.b(), b.b()),
         l(a.a(), b.a()),
     )
-}
-
-/// Paints a pill that ends at `right` on the center line `y`. Returns its width.
-pub fn paint_pill(ui: &Ui, right: f32, y: f32, text: &str, fg: Color32, bg: Color32) -> f32 {
-    let galley = ui
-        .painter()
-        .layout_no_wrap(text.to_string(), medium(11.5), fg);
-    let size = galley.size() + vec2(18.0, 6.0);
-    let rect = Rect::from_min_size(pos2(right - size.x, y - size.y / 2.0), size);
-    ui.painter().rect_filled(rect, CornerRadius::same(255), bg);
-    ui.painter().galley(rect.min + vec2(9.0, 3.0), galley, fg);
-    size.x
 }
 
 /// An icon in a filled circle.
@@ -469,6 +458,113 @@ pub fn progress(ui: &mut Ui, fraction: Option<f32>) {
     if fill.width() > 0.0 {
         p.rect_filled(fill, CornerRadius::same(3), t.accent);
     }
+}
+
+/// One part of `segmented_at`.
+pub struct Segment<'a> {
+    pub label: &'a str,
+    /// The name for screen readers.
+    pub name: String,
+    pub enabled: bool,
+    pub hover: &'a str,
+}
+
+/// The width of a `segmented_at` control with these labels.
+pub fn segmented_width(ui: &Ui, labels: &[&str]) -> f32 {
+    labels
+        .iter()
+        .map(|l| {
+            ui.painter()
+                .layout_no_wrap(l.to_string(), medium(12.0), Color32::WHITE)
+                .size()
+                .x
+                + 20.0
+        })
+        .sum::<f32>()
+        + 2.0 * (labels.len().saturating_sub(1)) as f32
+        + 6.0
+}
+
+/// A small segmented control that ends at `right` on the center line `y`,
+/// for a row of a list. All parts are off when `enabled` is false. Returns
+/// the index of the part that the user clicked.
+pub fn segmented_at(
+    ui: &mut Ui,
+    right: f32,
+    y: f32,
+    id: Id,
+    items: &[Segment],
+    selected: usize,
+    enabled: bool,
+) -> Option<usize> {
+    let t = Tokens::of(ui);
+    let labels: Vec<&str> = items.iter().map(|s| s.label).collect();
+    let width = segmented_width(ui, &labels);
+    let outer = Rect::from_min_max(pos2(right - width, y - 14.0), pos2(right, y + 14.0));
+    let fade = |c: Color32| if enabled { c } else { c.gamma_multiply(0.5) };
+    ui.painter()
+        .rect_filled(outer, CornerRadius::same(RADIUS), fade(t.field));
+    ui.painter().rect_stroke(
+        outer,
+        CornerRadius::same(RADIUS),
+        Stroke::new(1.0, fade(t.field_border)),
+        egui::StrokeKind::Inside,
+    );
+    let mut clicked = None;
+    let mut x = outer.left() + 3.0;
+    for (i, item) in items.iter().enumerate() {
+        let on = i == selected;
+        let active = enabled && item.enabled;
+        let color = if on {
+            t.text
+        } else if active {
+            t.text_dim
+        } else {
+            t.text_faint
+        };
+        let galley = ui
+            .painter()
+            .layout_no_wrap(item.label.to_string(), medium(12.0), fade(color));
+        let rect = Rect::from_min_size(pos2(x, y - 11.0), vec2(galley.size().x + 20.0, 22.0));
+        x = rect.right() + 2.0;
+        let sense = if active && !on {
+            Sense::click()
+        } else {
+            Sense::hover()
+        };
+        let resp = ui.interact(rect, id.with(i), sense);
+        resp.widget_info(|| {
+            egui::WidgetInfo::selected(egui::Role::RadioButton, active, on, &item.name)
+        });
+        let bg = if on {
+            fade(t.card)
+        } else if active && resp.hovered() {
+            t.hover
+        } else {
+            Color32::TRANSPARENT
+        };
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(RADIUS - 2), bg);
+        if on {
+            ui.painter().rect_stroke(
+                rect,
+                CornerRadius::same(RADIUS - 2),
+                Stroke::new(1.0, fade(t.card_border)),
+                egui::StrokeKind::Inside,
+            );
+        }
+        ui.painter()
+            .galley(rect.center() - galley.size() / 2.0, galley, fade(color));
+        let resp = if item.hover.is_empty() {
+            resp
+        } else {
+            resp.on_hover_text(item.hover)
+        };
+        if active && !on && resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+            clicked = Some(i);
+        }
+    }
+    clicked
 }
 
 /// A segmented control. Returns the index that the user clicked.

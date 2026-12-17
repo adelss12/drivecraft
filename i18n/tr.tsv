@@ -17,12 +17,14 @@
 	A different account syncs {folder}. Each account needs a folder of its own, and one folder must not be inside the other.	{folder} klasörünü başka bir hesap eşitliyor. Her hesabın kendi klasörü olmalı ve bir klasör diğerinin içinde olmamalı.
 	A different cloud app syncs {folder}. Two apps must not sync the same folder. Select a different folder, or sign out of the other app first.	{folder} klasörünü başka bir bulut uygulaması eşitliyor. İki uygulama aynı klasörü eşitlememeli. Başka bir klasör seçin veya önce diğer uygulamada oturumu kapatın.
 	A parent folder syncs, so this folder syncs too	Bir üst klasör eşitleniyor, bu yüzden bu klasör de eşitleniyor
+	API key	API anahtarı
 	Access key ID	Erişim anahtarı kimliği
 	Account	Hesap
 	Accounts	Hesaplar
 	Accounts on this computer	Bu bilgisayardaki hesaplar
 	Activity	Etkinlik
 	Add account	Hesap ekle
+	Add the scope https://www.googleapis.com/auth/drive, and save.	https://www.googleapis.com/auth/drive kapsamını ekleyin ve kaydedin.
 	An open source client for OneDrive, Dropbox, Box, and more.\nSign in to your first account to start.	OneDrive, Dropbox, Box ve diğerleri için açık kaynaklı bir istemci.\nBaşlamak için ilk hesabınızda oturum açın.
 	Answer	Yanıt
 	Answer the question	Soruyu yanıtlayın
@@ -33,6 +35,7 @@
 	Bucket, and a folder in it if you want	Bucket ve isterseniz içindeki bir klasör
 	Cancel	İptal
 	Cannot change the start at login: {error}	Oturum açılınca başlatma ayarı değiştirilemiyor: {error}
+	Cannot open the folder selection: {error}	Klasör seçimi açılamıyor: {error}
 	Cannot connect the account. Check the server address, the region, and the bucket.	Hesap bağlanamıyor. Sunucu adresini, bölgeyi ve bucket'ı kontrol edin.
 	Cannot connect the account. The folder on the server is not valid.	Hesap bağlanamıyor. Sunucudaki klasör geçerli değil.
 	Cannot connect the account. The server address is not valid.	Hesap bağlanamıyor. Sunucu adresi geçerli değil.
@@ -42,18 +45,43 @@
 	Cannot copy "{file}": {reason}	"{file}" kopyalanamıyor: {reason}
 	Cannot limit the access to the rclone file {file}: {error}	{file} rclone dosyasına erişim sınırlanamıyor: {error}
 	Cannot restore the old keys: {error}	Eski anahtarlar geri yüklenemiyor: {error}
+	Client ID	İstemci kimliği
+	Client secret	İstemci gizli anahtarı
+	DriveCraft keeps the client secret on this computer	DriveCraft istemci gizli anahtarını bu bilgisayarda saklar
+	DriveCraft keeps the key on this computer	DriveCraft anahtarı bu bilgisayarda saklar
 	DriveCraft keeps the keys on this computer	DriveCraft anahtarları bu bilgisayarda saklar
+	DriveCraft signs in with a Google app of your own. Make the app one time in Google Cloud, with these steps. Only you use the app, so Google does not review it.	DriveCraft kendi Google uygulamanızla oturum açar. Uygulamayı bu adımlarla Google Cloud'da bir kez oluşturun. Uygulamayı yalnızca siz kullanırsınız, bu yüzden Google onu incelemez.
 	DriveCraft syncs only this folder. If the folder does not exist, DriveCraft makes it. Type a folder in your home folder, for example Documents, or a full path that starts with /.	DriveCraft yalnızca bu klasörü eşitler. Klasör yoksa DriveCraft onu oluşturur. Ana klasörünüzdeki bir klasörü, örneğin Documents, veya / ile başlayan tam bir yolu yazın.
+	DriveCraft syncs the filesystem of pixeldrain. It needs the Prepaid plan or a Pro subscription. Make an API key on the website of pixeldrain, then paste it here.	DriveCraft, pixeldrain dosya sistemini eşitler. Bunun için Prepaid planı veya Pro aboneliği gerekir. pixeldrain web sitesinde bir API anahtarı oluşturun, sonra buraya yapıştırın.
 	Folder on the server	Sunucudaki klasör
+	How to make a Google app	Google uygulaması nasıl oluşturulur
+	Make a new project in Google Cloud, for example "DriveCraft".	Google Cloud'da yeni bir proje oluşturun, örneğin "DriveCraft".
+	Make an API key	API anahtarı oluştur
+	Make an OAuth client of the type "Desktop app". Copy its client ID and its client secret.	"Masaüstü uygulaması" türünde bir OAuth istemcisi oluşturun. İstemci kimliğini ve istemci gizli anahtarını kopyalayın.
+	Open the page	Sayfayı aç
+	Paste them below, and click Sign in. Google shows that it did not verify the app: this is correct, because you made it. Click "Advanced", then the name of your app.	Bunları aşağıya yapıştırın ve Oturum aç'a tıklayın. Google uygulamayı doğrulamadığını gösterir: bu doğrudur, çünkü uygulamayı siz oluşturdunuz. "Gelişmiş"e, sonra uygulamanızın adına tıklayın.
+	Publish the app. If you do not publish it, Google ends the sign-in after 7 days.	Uygulamayı yayınlayın. Yayınlamazsanız Google oturumu 7 gün sonra sonlandırır.
 	Region (only if your provider needs it)	Bölge (yalnızca sağlayıcınız gerektiriyorsa)
 	S3 has no sign-in session, so rclone needs the keys for each sync. They stay in the rclone file of DriveCraft, and only your user account can read it. DriveCraft has no server, so nothing goes to DriveCraft.	S3'te oturum yoktur, bu yüzden rclone her eşitlemede anahtarlara ihtiyaç duyar. Anahtarlar DriveCraft'ın rclone dosyasında kalır ve bu dosyayı yalnızca kullanıcı hesabınız okuyabilir. DriveCraft'ın sunucusu yoktur, bu yüzden DriveCraft'a hiçbir şey gitmez.
 	Secret access key	Gizli erişim anahtarı
+	Select the new project at the top of the page. Then enable the Google Drive API.	Sayfanın üstünde yeni projeyi seçin. Sonra Google Drive API'yi etkinleştirin.
+	Start the Google Auth Platform. Type an app name and your email, and select "External" as the audience.	Google Auth Platform'u başlatın. Bir uygulama adı ve e-postanızı yazın, kitle olarak "Harici" seçin.
+	Sync only this account now	Yalnızca bu hesabı şimdi eşitle
+	Syncs only this account. The other accounts sync at the interval in Settings.	Yalnızca bu hesabı eşitler. Diğer hesaplar Ayarlar'daki aralıkla eşitlenir.
+	The API key does not work. The sync of this account waits until you sign in again with a new key.	API anahtarı çalışmıyor. Bu hesabın eşitlemesi, yeni bir anahtarla yeniden oturum açana kadar bekler.
+	The API key of "{name}" does not work. Sign in again with a new key to continue the sync.	"{name}" hesabının API anahtarı çalışmıyor. Eşitlemeye devam etmek için yeni bir anahtarla yeniden oturum açın.
 	The access key does not work. The sync of this account waits until you sign in again with a new key.	Erişim anahtarı çalışmıyor. Bu hesabın eşitlemesi, yeni bir anahtarla yeniden oturum açana kadar bekler.
 	The access key of "{name}" does not work. Sign in again with a new key to continue the sync.	"{name}" hesabının erişim anahtarı çalışmıyor. Eşitlemeye devam etmek için yeni bir anahtarla yeniden oturum açın.
+	The client ID or the client secret is not valid.	İstemci kimliği veya istemci gizli anahtarı geçerli değil.
 	The server does not accept the key of this computer. The sync of this account waits until you sign in again.	Sunucu bu bilgisayarın anahtarını kabul etmiyor. Bu hesabın eşitlemesi, yeniden oturum açana kadar bekler.
 	The server of "{name}" does not accept the key of this computer. Sign in again to continue the sync.	"{name}" hesabının sunucusu bu bilgisayarın anahtarını kabul etmiyor. Eşitlemeye devam etmek için yeniden oturum açın.
+	The sync starts after the sync that runs now.	Eşitleme, şu anki eşitleme bittikten sonra başlar.
+	This API key is of the pixeldrain user "{user}", not of "{old}". Sign in again with a key of "{old}". To sync the files of "{user}", add a new account.	Bu API anahtarı "{old}" kullanıcısının değil, "{user}" pixeldrain kullanıcısının. "{old}" kullanıcısının bir anahtarıyla yeniden oturum açın. "{user}" kullanıcısının dosyalarını eşitlemek için yeni bir hesap ekleyin.
 	This value is not valid.	Bu değer geçerli değil.
+	To use a different Google app, type its client ID and client secret. To keep your Google app, leave both fields empty.	Başka bir Google uygulaması kullanmak için onun istemci kimliğini ve istemci gizli anahtarını yazın. Google uygulamanızı korumak için iki alanı da boş bırakın.
+	Type a new API key.	Yeni bir API anahtarı yazın.
 	Type a new access key. The server and the bucket stay the same.	Yeni bir erişim anahtarı yazın. Sunucu ve bucket aynı kalır.
+	Type the API key.	API anahtarını yazın.
 	Type the access key ID and the secret access key.	Erişim anahtarı kimliğini ve gizli erişim anahtarını yazın.
 	Use storage that works with the S3 protocol, for example Amazon S3, Cloudflare R2, Backblaze B2, Wasabi, Hetzner, or MinIO. The bucket must exist: DriveCraft does not make buckets.	S3 protokolüyle çalışan bir depolama kullanın, örneğin Amazon S3, Cloudflare R2, Backblaze B2, Wasabi, Hetzner veya MinIO. Bucket mevcut olmalıdır: DriveCraft bucket oluşturmaz.
 	another program changes .ssh/authorized_keys on the server now. Try again later.	başka bir program şu anda sunucudaki .ssh/authorized_keys dosyasını değiştiriyor. Daha sonra yeniden deneyin.
@@ -120,12 +148,19 @@
 	DriveCraft signs in with a key	DriveCraft bir anahtarla oturum açar
 	The address of your SFTP server, for example sftp.example.com. Add the port if it is not 22, for example sftp.example.com:2222.	SFTP sunucunuzun adresi, örneğin sftp.example.com. Bağlantı noktası 22 değilse ekleyin, örneğin sftp.example.com:2222.
 	The key of the server {server} is {fingerprint}. DriveCraft refuses a different key later.	{server} sunucusunun anahtarı {fingerprint}. DriveCraft daha sonra farklı bir anahtarı reddeder.
+	The server {server} does not give the correct hashes of its files. DriveCraft compares only sizes and modification times.	{server} sunucusu dosyalarının doğru özetlerini vermiyor. DriveCraft yalnızca boyutları ve değiştirme zamanlarını karşılaştırır.
 	The server must accept a sign-in with a password and with an SSH key.	Sunucu, parola ve SSH anahtarı ile oturum açmayı kabul etmelidir.
 	User name	Kullanıcı adı
 	cannot make an SSH key	SSH anahtarı oluşturulamıyor
 	cannot read .ssh/authorized_keys of the server	sunucunun .ssh/authorized_keys dosyası okunamıyor
+	no connection to pixeldrain	pixeldrain ile bağlantı yok
+	no connection to pixeldrain: {error}	pixeldrain ile bağlantı yok: {error}
 	on the server, .ssh/authorized_keys is a folder	sunucuda .ssh/authorized_keys bir klasör
+	pixeldrain did not give the user of this API key: {error}	pixeldrain bu API anahtarının kullanıcısını vermedi: {error}
+	pixeldrain does not accept this API key	pixeldrain bu API anahtarını kabul etmiyor
+	pixeldrain does not give access to the filesystem. The filesystem needs the Prepaid plan or a Pro subscription	pixeldrain dosya sistemine erişim vermiyor. Dosya sistemi için Prepaid planı veya Pro aboneliği gerekir
 	rclone did not keep the key of the server	rclone sunucunun anahtarını saklamadı
+	rclone needs the client ID and the client secret each time it renews the sign-in. They stay in the rclone file of DriveCraft, and only your user account can read it. DriveCraft has no server, so nothing goes to DriveCraft.	rclone oturumu her yenilediğinde istemci kimliğine ve istemci gizli anahtarına ihtiyaç duyar. Bunlar DriveCraft'ın rclone dosyasında kalır ve bu dosyayı yalnızca kullanıcı hesabınız okuyabilir. DriveCraft'ın sunucusu yoktur, bu yüzden DriveCraft'a hiçbir şey gitmez.
 	the folder on the server is a home folder or a .ssh folder. Type another folder.	sunucudaki klasör bir ana klasör veya bir .ssh klasörü. Başka bir klasör yazın.
 	the server did not accept the key of this computer. Make sure that the server allows SSH keys.	sunucu bu bilgisayarın anahtarını kabul etmedi. Sunucunun SSH anahtarlarına izin verdiğinden emin olun.
 	the server did not accept the user name or the password	sunucu kullanıcı adını veya parolayı kabul etmedi
@@ -159,7 +194,6 @@
 	If you change it, the next sync fills the new folder. The old folder stays as it is.	Klasörü değiştirirseniz sonraki eşitleme yeni klasörü doldurur. Eski klasör olduğu gibi kalır.
 	If your iPhone asks for access to your iCloud data on the web, select "Allow" one time. Then wait: Apple can take a minute.	iPhone'unuz web'deki iCloud verilerinize erişim isterse "İzin Ver" seçeneğini bir kez seçin. Sonra bekleyin: Apple'ın yanıtı bir dakika sürebilir.
 	In its settings, sign out, or unlink this computer.	Uygulamanın ayarlarında oturumu kapatın veya bu bilgisayarın bağlantısını kaldırın.
-	Included	Dahil
 	Its first sync starts after you choose the folders for this computer.	İlk eşitlemesi, bu bilgisayar için klasörleri seçtikten sonra başlar.
 	kDrive did not give the list of your drives: {error}	kDrive sürücülerinizin listesini vermedi: {error}
 	Keep the folder on this computer	Klasörü bu bilgisayarda tut
@@ -182,7 +216,6 @@
 	Nothing yet.	Henüz bir şey yok.
 	Once a day, DriveCraft asks GitHub for a new version. It sends no data about you. Homebrew, Scoop, Flatpak, and the AUR update DriveCraft themselves.	DriveCraft, günde bir kez GitHub'a yeni bir sürüm olup olmadığını sorar. Sizinle ilgili hiçbir veri göndermez. Homebrew, Scoop, Flatpak ve AUR, DriveCraft'ı kendileri günceller.
 	Only on this computer. This folder does not sync.	Yalnızca bu bilgisayarda. Bu klasör eşitlenmez.
-	Only online	Yalnızca çevrimiçi
 	Open	Aç
 	Open DriveCraft	DriveCraft'ı aç
 	Open DriveCraft folder	DriveCraft klasörünü aç
@@ -234,10 +267,7 @@
 	Sync now	Şimdi eşitle
 	Sync problem	Eşitleme sorunu
 	Sync problem in {name}	{name} hesabında eşitleme sorunu
-	Sync to this computer	Bu bilgisayara eşitle
-	Sync {name} to this computer	{name} klasörünü bu bilgisayara eşitle
 	Sync, appearance, and language, for all accounts.	Tüm hesaplar için eşitleme, görünüm ve dil.
-	Synced	Eşitlendi
 	Syncing {name}	{name} hesabı eşitleniyor
 	Syncing {name} now	{name} hesabı şu anda eşitleniyor
 	Syncing · {status}	Eşitleniyor · {status}
@@ -324,10 +354,12 @@
 	{provider} does not let DriveCraft read "{folder}", so the sync stops. The folder on this computer has files. To stop the sync of this folder, move the files to a different folder.	{provider}, DriveCraft'ın "{folder}" klasörünü okumasına izin vermiyor, bu yüzden eşitleme duruyor. Bu bilgisayardaki klasörde dosyalar var. Bu klasörün eşitlenmesini durdurmak için dosyaları başka bir klasöre taşıyın.
 	{provider} does not report the storage use.	{provider} depolama kullanımını bildirmiyor.
 	{provider} does not use a password.	{provider} parola kullanmıyor.
+	{provider} does not use an API key.	{provider} API anahtarı kullanmıyor.
 	{provider} does not use an access key.	{provider} erişim anahtarı kullanmıyor.
 	{provider} ended the sign-in of "{name}". Sign in again to continue the sync.	{provider}, "{name}" hesabının oturumunu sonlandırdı. Eşitlemeye devam etmek için yeniden oturum açın.
 	{provider} ended the sign-in. DriveCraft does not sync this account until you sign in again.	{provider} oturumu sonlandırdı. Yeniden oturum açana kadar DriveCraft bu hesabı eşitlemez.
 	{provider} ended the sign-in. The sync of this account waits until you sign in again.	{provider} oturumu sonlandırdı. Bu hesabın eşitlemesi, yeniden oturum açmanızı bekliyor.
+	{provider} has no sign-in session, so rclone needs the API key for each sync. It stays in the rclone file of DriveCraft, and only your user account can read it. DriveCraft has no server, so nothing goes to DriveCraft.	{provider} hizmetinde oturum yoktur, bu yüzden rclone her eşitlemede API anahtarına ihtiyaç duyar. Anahtar DriveCraft'ın rclone dosyasında kalır ve bu dosyayı yalnızca kullanıcı hesabınız okuyabilir. DriveCraft'ın sunucusu yoktur, bu yüzden DriveCraft'a hiçbir şey gitmez.
 	{provider} keeps no modification times. When a file is different on this computer and online, the copy on this computer wins.	{provider} değiştirilme zamanlarını saklamaz. Bir dosya bu bilgisayarda ve çevrimiçinde farklı olduğunda bu bilgisayardaki kopya kazanır.
 	{server} is not a Nextcloud server	{server} bir Nextcloud sunucusu değil
 	{server} is not a Nextcloud server (HTTP {status})	{server} bir Nextcloud sunucusu değil (HTTP {status})
@@ -348,3 +380,78 @@ unit	{n} GB	{n} GB
 unit	{n} KB	{n} KB
 unit	{n} MB	{n} MB
 unit	{n} TB	{n} TB
+	"{file}" is now on this computer.	"{file}" artık bu bilgisayarda.
+	"{file}" is only online, but a file with this name is on this computer. DriveCraft gives the local file a conflict name, and syncs it.	"{file}" yalnızca çevrimiçi, ancak bu bilgisayarda bu adda bir dosya var. DriveCraft yerel dosyaya bir çakışma adı verir ve onu eşitler.
+	Cannot list "{folder}" online, so its placeholders stay as they are: {error}	"{folder}" çevrimiçi listelenemiyor, bu yüzden yer tutucuları olduğu gibi kalıyor: {error}
+	Cannot open {file}: {error}	{file} açılamıyor: {error}
+	Cannot remove the placeholders of {folder}: {error}	{folder} klasörünün yer tutucuları kaldırılamıyor: {error}
+	Cannot update the placeholder of {path}: {error}	{path} yer tutucusu güncellenemiyor: {error}
+	DriveCraft does not know this placeholder. The next sync updates the placeholders.	DriveCraft bu yer tutucuyu tanımıyor. Sonraki eşitleme yer tutucuları günceller.
+	cannot read the list of the files that are only online	yalnızca çevrimiçi olan dosyaların listesi okunamıyor
+	this file is not in the folder of an account	bu dosya bir hesabın klasöründe değil
+	this is not a placeholder of DriveCraft	bu bir DriveCraft yer tutucusu değil
+	On demand	İsteğe bağlı
+	A parent folder has files on demand, so this folder has them too	Bir üst klasörde dosyalar isteğe bağlı, bu yüzden bu klasörde de
+	The files show as placeholders. A file downloads when you open its placeholder.	Dosyalar yer tutucu olarak görünür. Bir dosya, yer tutucusunu açtığınızda indirilir.
+	"{file}" is deleted online too.	"{file}" çevrimiçi de silindi.
+	"{file}" is now "{target}" online too.	"{file}" artık çevrimiçi de "{target}".
+	"{file}" stays on this computer, because DriveCraft cannot compare it with the online file: {error}	"{file}" bu bilgisayarda kalıyor, çünkü DriveCraft onu çevrimiçi dosyayla karşılaştıramıyor: {error}
+	After the next sync, the files that are the same as online become placeholders again.	Sonraki eşitlemeden sonra, çevrimiçi olanla aynı dosyalar yeniden yer tutucu olur.
+	All files of the folder are on this computer.	Klasörün tüm dosyaları bu bilgisayarda.
+	Cannot delete the files online: {error}	Dosyalar çevrimiçi silinemiyor: {error}
+	Cannot delete {file} online: {error}	{file} çevrimiçi silinemiyor: {error}
+	Cannot download {file}: {error}	{file} indirilemiyor: {error}
+	Cannot free the space of {file}: {error}	{file} dosyasının alanı boşaltılamıyor: {error}
+	Cannot free up space: {error}	Alan boşaltılamıyor: {error}
+	Cannot move {file} to {target} online, because {target} exists online.	{file} çevrimiçi {target} konumuna taşınamıyor, çünkü {target} çevrimiçi var.
+	Cannot move {file} to {target} online: {error}	{file} çevrimiçi {target} konumuna taşınamıyor: {error}
+	Delete online	Çevrimiçi sil
+	Downloading "{file}"…	"{file}" indiriliyor…
+	Keep online	Çevrimiçi tut
+	The files are still online. Do you want to delete them online too? {provider} has no trash: you cannot get the files back.	Dosyalar hâlâ çevrimiçi. Onları çevrimiçi de silmek istiyor musunuz? {provider} hizmetinde çöp kutusu yok: dosyaları geri alamazsınız.
+	The files are still online. Do you want to delete them online too? {provider} keeps deleted files in its trash for some days.	Dosyalar hâlâ çevrimiçi. Onları çevrimiçi de silmek istiyor musunuz? {provider}, silinen dosyaları birkaç gün çöp kutusunda tutar.
+	The files stay online. Their placeholders come back at the next sync.	Dosyalar çevrimiçi kalıyor. Yer tutucuları sonraki eşitlemede geri gelir.
+	The folder is not on this computer.	Klasör bu bilgisayarda değil.
+	The placeholders come back at the next sync.	Yer tutucular sonraki eşitlemede geri gelir.
+	the provider gave no modification time	sağlayıcı bir değiştirme zamanı vermedi
+	the provider has no hash and no modification time for this file, so DriveCraft cannot compare it	sağlayıcının bu dosya için hash değeri ve değiştirme zamanı yok, bu yüzden DriveCraft onu karşılaştıramıyor
+@plural	The space of {n} file is free. The file is only online now.|The space of {n} files is free. The files are only online now.	{n} dosyanın alanı boş. Dosya artık yalnızca çevrimiçi.|{n} dosyanın alanı boş. Dosyalar artık yalnızca çevrimiçi.
+@plural	You deleted {n} placeholder. DriveCraft asks before it deletes the file online.|You deleted {n} placeholders. DriveCraft asks before it deletes the files online.	{n} yer tutucu sildiniz. DriveCraft dosyayı çevrimiçi silmeden önce sorar.|{n} yer tutucu sildiniz. DriveCraft dosyaları çevrimiçi silmeden önce sorar.
+@plural	and {n} more|and {n} more	ve {n} tane daha|ve {n} tane daha
+@plural	{n} file stays on this computer, because it is not the same as the online file.|{n} files stay on this computer, because they are not the same as the online files.	{n} dosya bu bilgisayarda kalıyor, çünkü çevrimiçi dosyayla aynı değil.|{n} dosya bu bilgisayarda kalıyor, çünkü çevrimiçi dosyalarla aynı değiller.
+@plural	{n} placeholder deleted in {name}|{n} placeholders deleted in {name}	{name} içinde {n} yer tutucu silindi|{name} içinde {n} yer tutucu silindi
+	A folder in this folder syncs. Set that folder to Off first.	Bu klasördeki bir klasör eşitleniyor. Önce o klasörü Kapalı olarak ayarlayın.
+	Frees space at next sync	Boşaltılacak
+	Off	Kapalı
+	On	Açık
+	You can select this after the next sync.	Bunu sonraki eşitlemeden sonra seçebilirsiniz.
+	{name}: {state}	{name}: {state}
+	Files in the root	Kök klasördeki dosyalar
+	The files in the root of the account sync to this computer.	Hesabın kök klasöründeki dosyalar bu bilgisayarla eşitlenir.
+	The file opens when the download is complete.	Dosya, indirme tamamlanınca açılır.
+	{done} of {total}	{done} / {total}
+@plural	Downloading {n} file|Downloading {n} files	{n} dosya indiriliyor|{n} dosya indiriliyor
+	Freeing up space…	Alan boşaltılıyor…
+@plural	Freeing up space: {done} of {n} file|Freeing up space: {done} of {n} files	Alan boşaltılıyor: {done}/{n} dosya|Alan boşaltılıyor: {done}/{n} dosya
+	"{file}" stays on this computer, because its folder does not have files on demand. Set the folder to On demand first.	"{file}" bu bilgisayarda kalıyor, çünkü klasöründe isteğe bağlı dosyalar yok. Önce klasörü İsteğe bağlı olarak ayarlayın.
+	"{folder}" is a folder. To download all its files, set it to On in DriveCraft.	"{folder}" bir klasör. Tüm dosyalarını indirmek için DriveCraft içinde Açık olarak ayarlayın.
+	Keep only online	Yalnızca çevrimiçi tut
+	Keep the files of {name} only online	{name} dosyalarını yalnızca çevrimiçi tut
+	A file with the original name is on this computer. Move it, then try again.	Bu bilgisayarda özgün ada sahip bir dosya var. Dosyayı taşıyın, sonra yeniden deneyin.
+	Cannot keep the version of "{file}": {error}	"{file}" sürümü tutulamıyor: {error}
+	DriveCraft keeps all versions of "{file}".	DriveCraft "{file}" dosyasının tüm sürümlerini tutar.
+	DriveCraft keeps one version of "{file}". The other versions are in the Trash. The next sync sends the change online.	DriveCraft "{file}" dosyasının bir sürümünü tutar. Diğer sürümler Çöp Sepeti'nde. Sonraki eşitleme değişikliği çevrimiçine gönderir.
+	This version is not on this computer any more.	Bu sürüm artık bu bilgisayarda değil.
+	Choose the version to keep	Tutulacak sürümü seçin
+	These files changed on this computer and in {provider} between two syncs. DriveCraft moves the other versions to the Trash, and the next sync deletes them online.	Bu dosyalar iki eşitleme arasında bu bilgisayarda ve {provider} içinde değişti. DriveCraft diğer sürümleri Çöp Sepeti'ne taşır ve sonraki eşitleme onları çevrimiçinde siler.
+	Close	Kapat
+	Keep all	Tümünü tut
+	All versions stay, each with its own name.	Tüm sürümler kalır, her biri kendi adıyla.
+	From this computer	Bu bilgisayardan
+	From {provider}	{provider} kaynağından
+	Version	Sürüm
+	Changed {time}	Değiştirilme: {time}
+	Keep this version	Bu sürümü tut
+@plural	{n} conflict in {name}|{n} conflicts in {name}	{name} içinde {n} çakışma|{name} içinde {n} çakışma
+	These files changed on this computer and online. DriveCraft kept all versions until you choose one.	Bu dosyalar bu bilgisayarda ve çevrimiçinde değişti. DriveCraft siz birini seçene kadar tüm sürümleri tutar.
+	Resolve conflicts	Çakışmaları çöz

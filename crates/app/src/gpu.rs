@@ -132,7 +132,7 @@ impl Probe {
             name(self.backend),
             self.tries
         );
-        let _ = std::fs::write(&self.file, text);
+        let _ = craft_atomic::atomic_write(&self.file, text.as_bytes());
     }
 }
 

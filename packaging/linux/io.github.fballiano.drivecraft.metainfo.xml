@@ -16,11 +16,12 @@
     </p>
     <p>
       DriveCraft keeps real copies of your cloud files in a folder on your computer, and syncs them in both directions.
-      You select the folders that sync. The other folders stay only online.
+      You select the folders that sync. The other folders stay only online, or show a placeholder for each file that downloads when you open it.
     </p>
     <p>It works with these clouds:</p>
     <ul>
       <li>OneDrive</li>
+      <li>Google Drive</li>
       <li>Dropbox</li>
       <li>Box</li>
       <li>pCloud</li>
@@ -30,11 +31,14 @@
       <li>iCloud Drive</li>
       <li>MEGA</li>
       <li>Nextcloud</li>
+      <li>SFTP servers</li>
+      <li>S3 storage</li>
+      <li>pixeldrain</li>
     </ul>
     <p>Highlights:</p>
     <ul>
       <li>More than one account at a time. Each account syncs to a folder of its own in ~/DriveCraft.</li>
-      <li>A switch for each folder: on, it syncs to this computer; off, it stays only online.</li>
+      <li>Three choices for each folder: On, it syncs to this computer; Off, it stays only online; On demand, it shows placeholders, and a file downloads when you open it.</li>
       <li>After a sign-in, nothing downloads until you select the folders and start the first sync.</li>
       <li>A missing folder stops the sync, so it cannot delete your files online.</li>
       <li>A file that changed on both sides keeps both versions.</li>
@@ -55,7 +59,7 @@
       <image>https://drivecraft.fabrizioballiano.com/screenshots/add-account.png</image>
     </screenshot>
     <screenshot>
-      <caption>Select the folders that sync to this computer</caption>
+      <caption>Select the folders that sync, stay only online, or have files on demand</caption>
       <image>https://drivecraft.fabrizioballiano.com/screenshots/account-folders.png</image>
     </screenshot>
     <screenshot>
@@ -83,6 +87,82 @@
     <control>keyboard</control>
   </supports>
   <releases>
+    <release version="0.26.0" date="2026-12-17">
+      <description>
+        <ul>
+          <li>Linux with Wayland: closing the window removes it, and DriveCraft continues to sync in the tray, with no icon in the dock or the taskbar. A click on the tray icon opens the window again.</li>
+          <li>Linux with Wayland: after a start at login, DriveCraft opens no window. Before, the window started minimized.</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.25.0" date="2026-12-15">
+      <description>
+        <ul>
+          <li>New: a conflict window. When a file changed on this computer and online between two syncs, Overview shows a conflict card. "Resolve conflicts" shows each version with its origin, the time of the change, and the size. Keep one version: the other versions go to the Trash, and the next sync deletes them online. Or keep all versions.</li>
+          <li>Activity no longer shows the conflict names that a sync gives to files as uploads.</li>
+          <li>A long card title wraps in the card.</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.24.0" date="2026-12-15">
+      <description>
+        <ul>
+          <li>New: files on demand. Each folder has three choices: Off, On demand, and On. A folder that is On demand shows a placeholder for each file, and a file downloads when you open its placeholder. "Keep only online" frees the space of files that are the same as online. The files in the root of an account can be on demand too.</li>
+          <li>Renames, moves, and deletes of placeholders happen online too. DriveCraft asks before it deletes many files, a folder, or files on a provider without an online trash.</li>
+          <li>Overview shows each download with its progress. On macOS, Finder shows the progress on the icon of the placeholder.</li>
+          <li>macOS and Windows: the right-click menu of the file manager has "Download" and "Keep only online".</li>
+          <li>The folder list has one control for each folder, in place of the switch.</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.23.0" date="2026-12-08">
+      <description>
+        <ul>
+          <li>DriveCraft trusts the same certificates as your system. A Nextcloud server with a self-signed certificate, or with a certificate from your own certificate authority, works when you install that certificate on your system.</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.22.0" date="2026-12-06">
+      <description>
+        <ul>
+          <li>Safer files: DriveCraft writes its settings, the file lists, and the sync rules in a safe way. A crash or a power loss no longer leaves an empty file.</li>
+          <li>The folder window of "Change…" on the Account tab no longer stops DriveCraft while it is open. On macOS, this window could make DriveCraft stop.</li>
+          <li>Updated libraries, also the libraries of the window (egui 0.38) and of the tray icon.</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.21.0" date="2026-12-06">
+      <description>
+        <ul>
+          <li>New: Sync now for one account. Each account on Overview and its Account tab have a Sync now button. That account syncs next, after the sync that runs now. The other accounts sync at their interval.</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.20.0" date="2026-12-05">
+      <description>
+        <ul>
+          <li>New: Google Drive. DriveCraft signs in with a Google app of your own. The sign-in form shows the steps to make the app, each with a link to its page in Google Cloud.</li>
+          <li>Add account: the sign-in form of a cloud now replaces the list of clouds, so you always see the form.</li>
+          <li>The Nextcloud sign-in form now has a title, like the other forms.</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.19.0" date="2026-12-05">
+      <description>
+        <ul>
+          <li>New: Synology C2 Object Storage. DriveCraft finds it from the server address (for example eu-002.s3.synologyc2.net), and sets the region.</li>
+          <li>SFTP: on some servers, for example a Synology NAS with an administrator account, each upload failed with "corrupted on transfer". At the sign-in, DriveCraft now checks the hashes of the server with a test file. If they are not correct, DriveCraft does not compare hashes after each upload.</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.18.0" date="2026-12-04">
+      <description>
+        <ul>
+          <li>New: pixeldrain. DriveCraft syncs the filesystem of pixeldrain, which needs the Prepaid plan or a Pro subscription. You sign in with an API key that you make on the website of pixeldrain. Nobody has tested pixeldrain with a real account yet: tell us if something does not work.</li>
+          <li>Sign in again with keys (S3 and pixeldrain): if the new keys do not work, DriveCraft always puts the old keys back.</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.17.0" date="2026-12-03">
       <description>
         <ul>

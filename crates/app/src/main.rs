@@ -8,33 +8,50 @@ mod art;
 mod autostart;
 #[cfg(target_os = "linux")]
 mod bundled;
+mod file_type;
+#[cfg(target_os = "macos")]
+mod finder_progress;
 mod gpu;
 mod icons;
 mod instance;
+#[cfg(target_os = "macos")]
+mod open_documents;
 mod pages;
 mod theme;
 mod tray;
+mod wake;
 mod widgets;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 
 use drivecraft_core::i18n::{self, t, tf, tn};
 use drivecraft_core::{
-    Account, ChangeKind, Command, EngineHandle, Event, FileChange, Settings, SignInStep, Transfer,
+    Account, ChangeKind, Command, DownloadProgress, EngineHandle, Event, FileChange, Settings,
+    SignInStep, Transfer,
 };
 use eframe::egui::{self, ViewportCommand};
 
+use crate::instance::FileAction;
 use crate::tray::{Tray, TrayAction, TrayState};
+
+/// The app ID: the macOS bundle, the Wayland app ID, the desktop file, and
+/// the folder of the eframe storage.
+const APP_ID: &str = "io.github.fballiano.drivecraft";
 
 fn main() -> eframe::Result {
     // Before winit loads libxkbcommon.
     #[cfg(target_os = "linux")]
     bundled::load();
     let dir = Settings::dir();
-    let (guard, show_request) = match instance::start(&dir) {
+    // The placeholders to open (`ondemand`): Windows and Linux give them as
+    // arguments after a double-click. macOS sends an Apple Event instead
+    // (`open_documents`). The right-click items of Windows give files after
+    // `--free-up` or `--download`.
+    let open = instance::files_of_args(std::env::args_os().skip(1));
+    let (guard, show_request) = match instance::start(&dir, &open) {
         Ok(instance::Start::First(guard, request)) => (Some(guard), Some(request)),
         // The running DriveCraft shows its window.
         Ok(instance::Start::Other) => return Ok(()),
@@ -46,33 +63,87 @@ fn main() -> eframe::Result {
     let gpu = gpu::choose(&dir);
     let backends = gpu.as_ref().map(gpu::Probe::backends);
     let start_again = gpu.as_ref().is_some_and(|p| !p.tried_all());
-    // After a start at login, DriveCraft waits in the tray. On Wayland, winit
-    // cannot hide the window, so there the window starts minimized.
+    // After a start at login, DriveCraft waits in the tray. On Wayland, it
+    // opens no window: the tray opens one.
     let autostart = std::env::args().any(|a| a == autostart::ARG);
-    let hidden = autostart && tray::hides_window();
+    // A start to open a placeholder opens the file, not the window.
+    let background = autostart || !open.is_empty();
+    let hidden = background && tray::hides_window();
+    #[cfg(target_os = "macos")]
+    open_documents::install();
+    if let Err(e) = file_type::register() {
+        eprintln!("Cannot register the file type of the placeholders: {e}");
+    }
 
     let icon = art::render(art::APP_ICON, 256);
-    let options = eframe::NativeOptions {
+    let icon = Arc::new(egui::IconData {
+        rgba: icon.pixels,
+        width: icon.size,
+        height: icon.size,
+    });
+    let options = |visible: bool| eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("DriveCraft")
             // On Linux, the desktop file and the icon have this name.
-            .with_app_id("io.github.fballiano.drivecraft")
+            .with_app_id(APP_ID)
             .with_inner_size([980.0, 660.0])
             .with_min_inner_size([780.0, 540.0])
-            .with_visible(!hidden)
-            .with_icon(Arc::new(egui::IconData {
-                rgba: icon.pixels,
-                width: icon.size,
-                height: icon.size,
-            })),
+            .with_visible(visible)
+            .with_icon(icon.clone()),
         wgpu_options: wgpu_options(backends),
         ..Default::default()
     };
-    let result = eframe::run_native(
-        "DriveCraft",
-        options,
-        Box::new(move |cc| Ok(Box::new(App::new(cc, show_request, gpu, autostart)))),
-    );
+
+    let wake = wake::Wake::new();
+    let mut app = App::start(wake.clone(), show_request, gpu, background, open);
+    // On Wayland, the tray opens the window, so it comes first. ksni needs
+    // no event loop. macOS and Windows make the tray in `App::attach`.
+    let mut window = true;
+    if !tray::hides_window() {
+        app.create_tray();
+        window = !(background && app.tray.is_some());
+    }
+    // eframe keeps its event loop after a run, so a new run opens a new
+    // window in the same process. Only on Wayland does a run end before Quit.
+    let mut ran_without_window = false;
+    let result = loop {
+        if window {
+            let later = app.windows > 0;
+            let visible = !hidden || later;
+            // eframe makes the GPU device before `attach`, and a driver can
+            // crash there. On Wayland, `run_without_window` can confirm the
+            // backend before any window, so each window starts unconfirmed.
+            if let Some(gpu) = &mut app.gpu {
+                gpu.unconfirm();
+            }
+            let result = eframe::run_native(
+                "DriveCraft",
+                options(visible),
+                Box::new(|cc| {
+                    app.attach(cc);
+                    Ok(Box::new(Window(&mut app)))
+                }),
+            );
+            wake.set_window(None);
+            if !app.closed_to_tray() {
+                break result;
+            }
+            if let Err(e) = result {
+                // The first window: the GPU fallback below starts
+                // DriveCraft again. A later one must not stop the sync.
+                if !later {
+                    break Err(e);
+                }
+                eprintln!("The window cannot open ({e}). DriveCraft continues in the tray.");
+            }
+        }
+        ran_without_window = true;
+        window = app.run_without_window();
+        if !window {
+            break Ok(());
+        }
+    };
+    app.engine.shutdown();
     // Without a GPU device, eframe returns an error. gpu.txt has no
     // confirmation, so a new start takes the next backend. It needs the lock.
     if let Err(e) = &result
@@ -82,11 +153,17 @@ fn main() -> eframe::Result {
             "The window cannot start ({e}). DriveCraft starts again with a different GPU backend."
         );
         drop(guard);
+        // After a run without a window (Wayland), the engine has had the
+        // files of the arguments for a while: the user can have changed
+        // them since. The new start opens the window, with no arguments.
+        let args: Vec<_> = if ran_without_window {
+            Vec::new()
+        } else {
+            std::env::args_os().skip(1).collect()
+        };
         // In an AppImage, the AppImage file: its mount goes away at this exit.
         if let Ok(exe) = autostart::exe() {
-            let _ = std::process::Command::new(exe)
-                .args(std::env::args_os().skip(1))
-                .spawn();
+            let _ = std::process::Command::new(exe).args(args).spawn();
         }
     }
     result
@@ -231,7 +308,8 @@ struct PasswordForm {
     code: String,
 }
 
-/// The form of a sign-in with an access key (`SignIn::Keys`, S3).
+/// The form of a sign-in with an access key (`SignIn::Keys`, S3), or with
+/// an API key (`SignIn::ApiKey`, pixeldrain: only `secret`).
 struct KeysForm {
     provider: String,
     /// None for a new account, else the account that signs in again. Then
@@ -280,8 +358,24 @@ struct Syncing {
 
 struct App {
     engine: EngineHandle,
+    /// The downloads of placeholders that run now.
+    downloads: Vec<DownloadProgress>,
+    /// The account folders of the right-click items (`file_type::register_menu`).
+    menu_dirs: Option<Vec<PathBuf>>,
+    /// Their progress bars in Finder.
+    #[cfg(target_os = "macos")]
+    finder_progress: finder_progress::FinderProgress,
     tray: Option<Tray>,
     tray_rx: Receiver<TrayAction>,
+    /// The sender for the tray, until `create_tray` uses it.
+    tray_tx: Option<Sender<TrayAction>>,
+    /// Wakes the window, or `run_without_window`.
+    wake: Arc<wake::Wake>,
+    /// True after a start at login.
+    autostart: bool,
+    /// The windows that this run opened. On Wayland, each close of the
+    /// window destroys it, and the tray opens a new one.
+    windows: u32,
     quitting: bool,
     /// True while the window is on screen. On macOS, DriveCraft has a Dock
     /// icon only then. `dock_icon` is the state that macOS has now.
@@ -330,6 +424,9 @@ struct App {
     last_sync: HashMap<String, String>,
 
     syncing: Option<Syncing>,
+    /// The accounts that the user wants to sync now (`Command::SyncAccount`)
+    /// while a different account syncs, until their sync starts or ends.
+    sync_waiting: HashSet<String>,
     activity: VecDeque<Entry>,
 
     // The forms.
@@ -339,6 +436,8 @@ struct App {
     /// The account that waits for a second click on "Sign out".
     /// The sign-out dialog, while it is open.
     sign_out: Option<SignOut>,
+    /// The account whose conflict window is open (`Account::conflicts`).
+    conflicts_open: Option<String>,
     /// A provider that needs a value before the sign-in, and the value.
     add_field: Option<(String, String)>,
 
@@ -355,60 +454,89 @@ struct App {
     manage_autostart: bool,
     /// The state of the start at login that this run registered last.
     autostart_applied: Option<bool>,
+    /// The folder dialogs. Each request carries the id of its account.
+    dialogs: craft_dialogs::Dialogs<String>,
 }
 
 impl App {
-    fn new(
-        cc: &eframe::CreationContext<'_>,
+    /// Starts the engine. This runs once, before the first window.
+    fn start(
+        wake: Arc<wake::Wake>,
         show_request: Option<instance::ShowRequest>,
         gpu: Option<gpu::Probe>,
         autostart: bool,
+        open: Vec<(FileAction, PathBuf)>,
     ) -> Self {
-        theme::install(&cc.egui_ctx);
-        let appearance = cc
-            .storage
-            .and_then(|s| s.get_string("appearance"))
-            .map(|k| Appearance::from_key(&k))
+        let stored = stored_values();
+        let appearance = stored
+            .get("appearance")
+            .map(|k| Appearance::from_key(k))
             .unwrap_or(Appearance::System);
-        cc.egui_ctx.set_theme(appearance.preference());
         // Before the engine starts: it makes its messages in this language.
-        if let Some(code) = cc.storage.and_then(|s| s.get_string("language")) {
-            i18n::set_language(&code);
+        if let Some(code) = stored.get("language") {
+            i18n::set_language(code);
         }
 
-        let ctx = cc.egui_ctx.clone();
         let build_rclone = PathBuf::from(env!("DRIVECRAFT_BUILD_RCLONE"));
-        let engine =
-            drivecraft_core::spawn(Arc::new(move || ctx.request_repaint()), Some(build_rclone));
+        let engine = drivecraft_core::spawn(wake.callback(), Some(build_rclone));
+        send_files(&engine, open);
 
         let (tray_tx, tray_rx) = channel();
-        let tray = match tray::create(cc.egui_ctx.clone(), tray_tx) {
-            Ok(t) => Some(t),
-            Err(e) => {
-                eprintln!("No tray icon: {e}");
-                None
-            }
+        let mut app = App::from_parts(engine, None, tray_rx, appearance);
+        app.tray_tx = Some(tray_tx);
+        app.autostart = autostart;
+        app.show_request = show_request;
+        app.gpu = gpu;
+        app.manage_autostart = true;
+        let dialogs_wake = wake.callback();
+        app.dialogs = craft_dialogs::Dialogs::new(craft_dialogs::Wake::new(move || dialogs_wake()));
+        app.wake = wake;
+        app
+    }
+
+    /// Makes the tray icon, once. macOS and Windows need the event loop of
+    /// the window for it; ksni on Linux runs on its own thread.
+    fn create_tray(&mut self) {
+        let Some(tx) = self.tray_tx.take() else {
+            return;
         };
+        match tray::create(self.wake.callback(), tx) {
+            Ok(t) => self.tray = Some(t),
+            Err(e) => eprintln!("No tray icon: {e}"),
+        }
+    }
+
+    /// Sets up a new window: its egui context is new.
+    fn attach(&mut self, cc: &eframe::CreationContext<'_>) {
+        theme::install(&cc.egui_ctx);
+        cc.egui_ctx.set_theme(self.appearance.preference());
+        self.wake.set_window(Some(cc.egui_ctx.clone()));
+        self.app_icon = None;
+        self.create_tray();
+        let first = self.windows == 0;
+        self.windows += 1;
+        // macOS sent the placeholders of a double-click before the window
+        // opened: as for a start at login, the window stays hidden.
+        #[cfg(target_os = "macos")]
+        let autostart = self.autostart || open_documents::pending();
+        #[cfg(not(target_os = "macos"))]
+        let autostart = self.autostart;
         // Without a tray icon, a hidden window cannot open again.
-        let hidden = autostart && tray::hides_window() && tray.is_some();
+        let hidden = first && autostart && tray::hides_window() && self.tray.is_some();
         if !hidden {
             cc.egui_ctx
                 .send_viewport_cmd(ViewportCommand::Visible(true));
         }
-        if autostart && tray.is_some() && !tray::hides_window() {
-            cc.egui_ctx
-                .send_viewport_cmd(ViewportCommand::Minimized(true));
-        }
-        let mut app = App::from_parts(engine, tray, tray_rx, appearance);
-        app.window_visible = !hidden;
-        app.show_request = show_request;
-        app.gpu = gpu;
-        app.gpu_name = cc
+        self.window_visible = !hidden;
+        self.window_focused = false;
+        self.focus_lost = None;
+        // The backend counts as confirmed only after some frames (`main`
+        // unconfirms it before each window).
+        self.gpu_frames = 0;
+        self.gpu_name = cc
             .wgpu_render_state
             .as_ref()
             .map(|s| gpu::display_name(s.adapter.get_info().backend));
-        app.manage_autostart = true;
-        app
     }
 
     fn from_parts(
@@ -419,8 +547,16 @@ impl App {
     ) -> Self {
         App {
             engine,
+            downloads: Vec::new(),
+            menu_dirs: None,
+            #[cfg(target_os = "macos")]
+            finder_progress: Default::default(),
             tray,
             tray_rx,
+            tray_tx: None,
+            wake: wake::Wake::new(),
+            autostart: false,
+            windows: 0,
             quitting: false,
             window_visible: true,
             window_focused: false,
@@ -447,10 +583,12 @@ impl App {
             errors: HashMap::new(),
             last_sync: HashMap::new(),
             syncing: None,
+            sync_waiting: HashSet::new(),
             activity: VecDeque::new(),
             form_interval: 10,
             form_name: None,
             sign_out: None,
+            conflicts_open: None,
             add_field: None,
             show_request: None,
             gpu: None,
@@ -459,6 +597,7 @@ impl App {
             gpu_name: None,
             manage_autostart: false,
             autostart_applied: None,
+            dialogs: craft_dialogs::Dialogs::new(craft_dialogs::Wake::none()),
         }
     }
 
@@ -488,6 +627,38 @@ impl App {
     fn account_name(&self, id: &str) -> String {
         self.account(id)
             .map_or_else(|| id.to_string(), |a| a.name.clone())
+    }
+
+    /// The answers of the folder dialog of "Change…" in the Account tab.
+    fn handle_dialogs(&mut self) {
+        for (id, answer) in self.dialogs.take_answers() {
+            match answer {
+                craft_dialogs::Answer::Paths(paths) => {
+                    // The account can be gone, or have a new name, since the
+                    // dialog opened.
+                    let account = self
+                        .settings
+                        .as_ref()
+                        .and_then(|s| s.accounts.iter().find(|a| a.id == id));
+                    if let (Some(account), Some(dir)) = (account, paths.into_iter().next()) {
+                        self.engine.send(Command::UpdateAccount {
+                            account: id,
+                            name: account.name.clone(),
+                            local_dir: dir,
+                        });
+                    }
+                }
+                craft_dialogs::Answer::Unavailable(error) => self.add_activity(
+                    EntryKind::Error,
+                    Some(id),
+                    tf(
+                        "Cannot open the folder selection: {error}",
+                        &[("error", &error)],
+                    ),
+                ),
+                _ => {}
+            }
+        }
     }
 
     fn add_activity(&mut self, kind: EntryKind, account: Option<String>, text: String) {
@@ -604,6 +775,7 @@ impl App {
                     fraction,
                     current,
                 } => {
+                    self.sync_waiting.remove(&account);
                     self.syncing = Some(Syncing {
                         account,
                         text,
@@ -619,6 +791,7 @@ impl App {
                     if self.syncing.as_ref().is_some_and(|s| s.account == account) {
                         self.syncing = None;
                     }
+                    self.sync_waiting.remove(&account);
                     if ok {
                         self.errors.remove(&account);
                         self.last_sync.insert(account.clone(), now_hhmm());
@@ -634,6 +807,26 @@ impl App {
                 }
                 Event::Log { account, text } => self.add_activity(EntryKind::Info, account, text),
                 Event::UpdateAvailable(update) => self.update = Some(update),
+                // The downloaded file opens with its default program; a
+                // folder opens in the file manager.
+                Event::PlaceholderOpened { path, .. } => open_in_file_manager(&path),
+                Event::Downloads(list) => {
+                    self.downloads = list;
+                    #[cfg(target_os = "macos")]
+                    {
+                        let files: Vec<(PathBuf, u64, u64)> = self
+                            .downloads
+                            .iter()
+                            .filter_map(|d| {
+                                let a = self.account(&d.account)?;
+                                let placeholder =
+                                    format!("{}{}", d.path, drivecraft_core::ondemand::SUFFIX);
+                                Some((a.local_dir.join(placeholder), d.done, d.total.unwrap_or(0)))
+                            })
+                            .collect();
+                        self.finder_progress.update(&files);
+                    }
+                }
                 Event::Error { account, text } => {
                     // Only the first one: a later error without an account
                     // (for example, from Settings) is not about the sign-in.
@@ -650,6 +843,14 @@ impl App {
     /// New settings from the engine. A new account opens its page, so the
     /// user chooses its folders first.
     fn apply_settings(&mut self, s: Settings) {
+        // The right-click items of Windows apply to the account folders.
+        let dirs: Vec<PathBuf> = s.accounts.iter().map(|a| a.local_dir.clone()).collect();
+        if self.menu_dirs.as_ref() != Some(&dirs) {
+            if let Err(e) = file_type::register_menu(&dirs) {
+                eprintln!("Cannot register the right-click items: {e}");
+            }
+            self.menu_dirs = Some(dirs);
+        }
         let first = self.settings.is_none();
         let old: HashSet<String> = self.accounts().iter().map(|a| a.id.clone()).collect();
         let added = s
@@ -734,6 +935,15 @@ impl App {
         Status::UpToDate
     }
 
+    /// Syncs one account now (issue #31). While a different account syncs,
+    /// it waits for the end of that sync.
+    fn sync_account(&mut self, id: &str) {
+        if self.syncing.as_ref().is_some_and(|s| s.account != id) {
+            self.sync_waiting.insert(id.to_string());
+        }
+        self.engine.send(Command::SyncAccount(id.to_string()));
+    }
+
     /// The status of the app: a sync that runs, else the first problem.
     fn status(&self) -> Status {
         if self.settings.is_none() {
@@ -786,14 +996,22 @@ impl App {
     }
 
     /// Hides the window. DriveCraft continues in the tray. On Wayland, winit
-    /// cannot hide a window, so there the window is minimized.
+    /// cannot hide a window, so there the window closes, and DriveCraft
+    /// continues without it (`run_without_window`).
     fn hide_window(&mut self, ctx: &egui::Context) {
         if tray::hides_window() {
             ctx.send_viewport_cmd(ViewportCommand::Visible(false));
             self.window_visible = false;
         } else {
-            ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+            ctx.send_viewport_cmd(ViewportCommand::Close);
         }
+    }
+
+    /// True when an end of the window is a close to the tray: on Wayland
+    /// with a tray, until Quit. DriveCraft then continues without a window
+    /// (`run_without_window`).
+    fn closed_to_tray(&self) -> bool {
+        !tray::hides_window() && self.tray.is_some() && !self.quitting
     }
 
     /// True when the window is on screen and in front.
@@ -818,23 +1036,22 @@ impl App {
             match action {
                 TrayAction::Toggle if self.window_in_front(ctx) => self.hide_window(ctx),
                 TrayAction::Toggle | TrayAction::Open => self.show_window(ctx),
-                TrayAction::SyncNow => self.engine.send(Command::SyncNow),
-                TrayAction::OpenDrive => {
-                    if let Some(dir) = self.drive_folder() {
-                        let _ = std::fs::create_dir_all(&dir);
-                        open_in_file_manager(&dir);
-                    }
-                }
                 TrayAction::Quit => {
                     self.quitting = true;
                     ctx.send_viewport_cmd(ViewportCommand::Close);
                 }
+                other => self.tray_command(other),
             }
         }
 
-        // Closing the window hides it (on Wayland, minimizes it). DriveCraft
-        // continues in the tray. Without a tray, closing it stops DriveCraft.
-        if ctx.input(|i| i.viewport().close_requested()) && self.tray.is_some() && !self.quitting {
+        // Closing the window hides it. DriveCraft continues in the tray. On
+        // Wayland, the window closes, and DriveCraft continues without it
+        // (`closed_to_tray`). Without a tray, closing it stops DriveCraft.
+        if ctx.input(|i| i.viewport().close_requested())
+            && self.tray.is_some()
+            && !self.quitting
+            && tray::hides_window()
+        {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.hide_window(ctx);
         }
@@ -842,7 +1059,25 @@ impl App {
             set_dock_icon(self.window_visible);
             self.dock_icon = Some(self.window_visible);
         }
+        self.update_tray();
+    }
 
+    /// The tray actions that need no window.
+    fn tray_command(&mut self, action: TrayAction) {
+        match action {
+            TrayAction::SyncNow => self.engine.send(Command::SyncNow),
+            TrayAction::OpenDrive => {
+                if let Some(dir) = self.drive_folder() {
+                    let _ = std::fs::create_dir_all(&dir);
+                    open_in_file_manager(&dir);
+                }
+            }
+            TrayAction::Toggle | TrayAction::Open | TrayAction::Quit => {}
+        }
+    }
+
+    /// Shows the state of the sync on the tray icon.
+    fn update_tray(&mut self) {
         let (state, text) = match self.status() {
             Status::Starting => (TrayState::Idle, t("Starting…")),
             Status::Syncing { .. } => (TrayState::Syncing, t("Syncing…")),
@@ -850,6 +1085,18 @@ impl App {
             Status::ChooseFolders => (TrayState::Idle, t("Choose your folders")),
             Status::SignIn => (TrayState::Error, t("Sign in again")),
             Status::UpToDate => (TrayState::UpToDate, t("Up to date")),
+        };
+        // A placeholder download shows as a sync when nothing else does.
+        let downloading = tn(
+            self.downloads.len(),
+            "Downloading {n} file",
+            "Downloading {n} files",
+        );
+        let (state, text) = match state {
+            TrayState::UpToDate | TrayState::Idle if !self.downloads.is_empty() => {
+                (TrayState::Syncing, downloading.as_str())
+            }
+            _ => (state, text),
         };
         let state = if self.fatal.is_some() {
             TrayState::Error
@@ -879,6 +1126,73 @@ impl App {
         self.appearance = a;
         ctx.set_theme(a.preference());
     }
+
+    /// Runs DriveCraft without a window, after a close on Wayland: the
+    /// engine and the tray continue. Returns true when the window must open
+    /// again (the tray, or a second start), false at Quit.
+    fn run_without_window(&mut self) -> bool {
+        self.window_visible = false;
+        loop {
+            // The show requests of a second start come without a wake.
+            self.wake.wait(std::time::Duration::from_secs(1));
+            self.handle_events();
+            self.handle_dialogs();
+            let mut open = false;
+            while let Ok(action) = self.tray_rx.try_recv() {
+                match action {
+                    TrayAction::Toggle | TrayAction::Open => open = true,
+                    TrayAction::Quit => {
+                        self.quitting = true;
+                        // A normal exit: the backend did not crash.
+                        if let Some(gpu) = &mut self.gpu {
+                            gpu.confirm();
+                        }
+                        return false;
+                    }
+                    other => self.tray_command(other),
+                }
+            }
+            open |= self.take_show_request();
+            self.confirm_hidden_gpu();
+            self.update_tray();
+            if open {
+                return true;
+            }
+        }
+    }
+
+    /// The requests of a later start: its files go to the engine. True when
+    /// it asks to show the window.
+    fn take_show_request(&mut self) -> bool {
+        let Some(request) = &mut self.show_request else {
+            return false;
+        };
+        let show = request.take();
+        send_files(&self.engine, request.take_open());
+        show
+    }
+
+    /// A hidden window draws nothing. The GPU device works if the app runs
+    /// for some seconds.
+    fn confirm_hidden_gpu(&mut self) {
+        if !self.window_visible
+            && self.started.elapsed() > std::time::Duration::from_secs(5)
+            && let Some(gpu) = &mut self.gpu
+        {
+            gpu.confirm();
+        }
+    }
+}
+
+/// The values that `App::save` keeps in the eframe storage. DriveCraft reads
+/// them before the first window: the engine makes its messages in the
+/// language, and on Wayland a start at login opens no window. eframe writes
+/// the file with `ron`, as a map of strings.
+fn stored_values() -> HashMap<String, String> {
+    eframe::storage_dir(APP_ID)
+        .and_then(|dir| std::fs::read_to_string(dir.join("app.ron")).ok())
+        .and_then(|text| ron::from_str(&text).ok())
+        .unwrap_or_default()
 }
 
 fn dirs_home() -> Option<PathBuf> {
@@ -888,25 +1202,31 @@ fn dirs_home() -> Option<PathBuf> {
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.handle_events();
+        self.handle_dialogs();
         self.handle_tray(ctx);
         // A second start of DriveCraft asks this one to show its window.
-        if let Some(request) = &mut self.show_request {
-            if request.take() {
+        if self.show_request.is_some() {
+            if self.take_show_request() {
                 self.show_window(ctx);
             }
             ctx.request_repaint_after(std::time::Duration::from_secs(1));
         }
-        // A hidden window draws nothing. The GPU device works if the app
-        // runs for some seconds.
-        if !self.window_visible
-            && self.started.elapsed() > std::time::Duration::from_secs(5)
-            && let Some(gpu) = &mut self.gpu
+        #[cfg(target_os = "macos")]
         {
-            gpu.confirm();
+            let opened = open_documents::take();
+            if !opened.is_empty() && !self.window_visible {
+                // macOS brings DriveCraft to the front with the event, but
+                // its window is hidden: the focus goes back to Finder, which
+                // shows the progress of the download.
+                open_documents::give_focus_back();
+            }
+            send_files(&self.engine, opened);
+            ctx.request_repaint_after(std::time::Duration::from_secs(1));
         }
+        self.confirm_hidden_gpu();
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         // eframe shows the window after its first frame. On X11, egui draws a
         // hidden window at the start (it knows no occlusion yet), so the
         // window would show after a start at login. eframe applies this
@@ -915,6 +1235,8 @@ impl eframe::App for App {
             ui.ctx().send_viewport_cmd(ViewportCommand::Visible(false));
         }
         self.draw(ui);
+        // The dialogs that this frame asked for, with the window as parent.
+        self.dialogs.show_pending(Some(&*frame));
         // The third frame on screen: the first two were drawn without a
         // crash of the driver.
         if self.window_visible
@@ -937,7 +1259,33 @@ impl eframe::App for App {
         if let Some(gpu) = &mut self.gpu {
             gpu.confirm();
         }
-        self.engine.shutdown();
+        // On Wayland, a close ends only the window. On macOS, eframe does
+        // not return after Command-Q, so the engine stops here.
+        if !self.closed_to_tray() {
+            self.engine.shutdown();
+        }
+    }
+}
+
+/// The eframe app of one window. The `App` lives longer: on Wayland, the
+/// tray opens a new window after a close.
+struct Window<'a>(&'a mut App);
+
+impl eframe::App for Window<'_> {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        eframe::App::logic(self.0, ctx, frame);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        eframe::App::ui(self.0, ui, frame);
+    }
+
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        eframe::App::save(self.0, storage);
+    }
+
+    fn on_exit(&mut self) {
+        eframe::App::on_exit(self.0);
     }
 }
 
@@ -957,11 +1305,35 @@ fn set_dock_icon(visible: bool) {
     } else {
         NSApplicationActivationPolicy::Accessory
     };
-    NSApplication::sharedApplication(mtm).setActivationPolicy(policy);
+    let app = NSApplication::sharedApplication(mtm);
+    app.setActivationPolicy(policy);
+    if visible {
+        // After `open_documents::give_focus_back`, macOS keeps the app
+        // hidden: its windows show only after `unhide:`.
+        app.unhide(None);
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
 fn set_dock_icon(_visible: bool) {}
+
+/// Sends the files of a double-click or a right-click item to the engine.
+fn send_files(engine: &EngineHandle, files: Vec<(FileAction, PathBuf)>) {
+    let (mut free, mut download) = (Vec::new(), Vec::new());
+    for (action, path) in files {
+        match action {
+            FileAction::Open => engine.send(Command::OpenPlaceholder(path)),
+            FileAction::FreeUp => free.push(path),
+            FileAction::Download => download.push(path),
+        }
+    }
+    if !free.is_empty() {
+        engine.send(Command::FreeUpFiles(free));
+    }
+    if !download.is_empty() {
+        engine.send(Command::DownloadFiles(download));
+    }
+}
 
 fn now_hhmm() -> String {
     jiff::ZonedDateTime::now().strftime("%H:%M").to_string()
@@ -1050,7 +1422,9 @@ mod preview {
     }
 
     /// The access key form of S3: a new account, a value that is not valid,
-    /// and an account that signs in again.
+    /// and an account that signs in again. The API key form of pixeldrain,
+    /// and the Google app form of Google Drive: a new account, and an
+    /// account that signs in again.
     fn keys_form_demos() -> Vec<(&'static str, App)> {
         let mut new = demo_app(Page::AddAccount);
         new.keys_form = Some(KeysForm {
@@ -1080,10 +1454,53 @@ mod preview {
         }
         again.account_tab = AccountTab::Account;
         again.keys_form = Some(KeysForm::new("s3", Some("s3".into())));
+        let mut api_key = demo_app(Page::AddAccount);
+        api_key.keys_form = Some(KeysForm {
+            secret: "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0".into(),
+            ..KeysForm::new("pixeldrain", None)
+        });
+        let mut api_key_again = demo_app(Page::Account("pixeldrain".into()));
+        if let Some(s) = &mut api_key_again.settings {
+            s.accounts.push(Account {
+                id: "pixeldrain".into(),
+                name: "pixeldrain".into(),
+                provider: "pixeldrain".into(),
+                local_dir: PathBuf::from("/home/demo/DriveCraft/pixeldrain"),
+                needs_resync: false,
+                needs_sign_in: true,
+                ..Account::default()
+            });
+        }
+        api_key_again.account_tab = AccountTab::Account;
+        api_key_again.keys_form = Some(KeysForm::new("pixeldrain", Some("pixeldrain".into())));
+        let mut client = demo_app(Page::AddAccount);
+        client.keys_form = Some(KeysForm {
+            key_id: "123456789012-abc123def456.apps.googleusercontent.com".into(),
+            secret: "GOCSPX-secret".into(),
+            ..KeysForm::new("drive", None)
+        });
+        let mut client_again = demo_app(Page::Account("drive".into()));
+        if let Some(s) = &mut client_again.settings {
+            s.accounts.push(Account {
+                id: "drive".into(),
+                name: "Google Drive".into(),
+                provider: "drive".into(),
+                local_dir: PathBuf::from("/home/demo/DriveCraft/Google Drive"),
+                needs_resync: false,
+                needs_sign_in: true,
+                ..Account::default()
+            });
+        }
+        client_again.account_tab = AccountTab::Account;
+        client_again.keys_form = Some(KeysForm::new("drive", Some("drive".into())));
         vec![
             ("add-account-s3", new),
             ("add-account-s3-invalid", invalid),
             ("account-sign-in-s3", again),
+            ("add-account-pixeldrain", api_key),
+            ("account-sign-in-pixeldrain", api_key_again),
+            ("add-account-google-drive", client),
+            ("account-sign-in-google-drive", client_again),
         ]
     }
 
@@ -1099,6 +1516,7 @@ mod preview {
             provider: "onedrive".into(),
             local_dir: home.join("DriveCraft/Personal"),
             pinned: ["Documents".to_string(), "Photos/2026".to_string()].into(),
+            online_only: ["Music".to_string()].into(),
             pending_pin: ["Projects".to_string()].into(),
             local_only: ["Scratch".to_string()].into(),
             blocked_files: ["Mail/backup 1999.tar.gz".to_string()].into(),
@@ -1253,6 +1671,81 @@ mod preview {
     }
 
     /// The demo without the "Work" account that waits for its folders.
+    /// The states of files on demand: the files in the root are on demand
+    /// and free their space, a placeholder downloads, and the user deleted
+    /// placeholders (the question card).
+    fn demo_on_demand(page: Page) -> App {
+        let mut app = demo_synced(page);
+        if let Some(s) = &mut app.settings {
+            for a in s.accounts.iter_mut().filter(|a| a.id == "onedrive") {
+                a.root_on_demand = true;
+                a.pending_free = ["".to_string()].into();
+                a.pending_deletes =
+                    ["Music/Live 2019".to_string(), "Music/demo.mp3".to_string()].into();
+            }
+        }
+        app.downloads = vec![DownloadProgress {
+            account: "onedrive".into(),
+            path: "Music/Live 2019/concert.flac".into(),
+            done: 440 << 20,
+            total: Some(1210 << 20),
+        }];
+        app
+    }
+
+    /// Files that changed on this computer and online. The versions are
+    /// real files in a temporary folder, because the window reads their
+    /// sizes and times.
+    fn demo_conflicts(open: bool) -> App {
+        use drivecraft_core::conflicts::{Conflict, ConflictCopy, Side};
+        let dir = std::env::temp_dir().join("drivecraft-demo-conflicts");
+        let _ = std::fs::remove_dir_all(&dir);
+        let day = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_797_000_000);
+        for (path, size, minutes) in [
+            ("Documents/plan.docx", 48_200, 95),
+            ("Documents/plan.conflict1.docx", 47_900, 20),
+            ("budget.conflict1.xlsx", 12_400, 30),
+            ("budget.conflict2.xlsx", 12_900, 70),
+        ] {
+            let file = dir.join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, vec![0u8; size]).unwrap();
+            let f = std::fs::File::options().write(true).open(&file).unwrap();
+            f.set_modified(day + std::time::Duration::from_secs(minutes * 60))
+                .unwrap();
+        }
+        let copy = |path: &str, from| ConflictCopy {
+            path: path.into(),
+            from: Some(from),
+        };
+        let mut app = demo_synced(Page::Overview);
+        if let Some(s) = &mut app.settings {
+            for a in s.accounts.iter_mut().filter(|a| a.id == "onedrive") {
+                a.local_dir = dir.clone();
+                a.conflicts = vec![
+                    Conflict {
+                        path: "Documents/plan.docx".into(),
+                        copies: vec![copy("Documents/plan.conflict1.docx", Side::Here)],
+                    },
+                    // Without modification times (MEGA), both versions
+                    // have a conflict name.
+                    Conflict {
+                        path: "budget.xlsx".into(),
+                        copies: vec![
+                            copy("budget.conflict1.xlsx", Side::Here),
+                            copy("budget.conflict2.xlsx", Side::Online),
+                        ],
+                    },
+                ];
+            }
+        }
+        app.new_folders.clear();
+        if open {
+            app.conflicts_open = Some("onedrive".into());
+        }
+        app
+    }
+
     fn demo_synced(page: Page) -> App {
         let mut app = demo_app(page);
         if let Some(s) = &mut app.settings {
@@ -1426,6 +1919,29 @@ mod preview {
         });
         done.last_sync.insert("onedrive-2".into(), "15:47".into());
         frames.push(done);
+        // Files on demand: "Clients" keeps its files online, and a file
+        // downloads when the user opens its placeholder.
+        let on_demand = |app: &mut App| {
+            set_work(app, &|a| {
+                a.awaiting_selection = false;
+                a.pinned = ["Archive", "Templates"].map(String::from).into();
+                a.online_only = ["Clients".to_string()].into();
+                a.pending_pin.clear();
+            });
+            app.last_sync.insert("onedrive-2".into(), "15:52".into());
+        };
+        let mut folders = demo_app(work());
+        on_demand(&mut folders);
+        frames.push(folders);
+        let mut opening = demo_app(Page::Overview);
+        on_demand(&mut opening);
+        opening.downloads = vec![DownloadProgress {
+            account: "onedrive-2".into(),
+            path: "Clients/Acme/presentation.key".into(),
+            done: 38 << 20,
+            total: Some(96 << 20),
+        }];
+        frames.push(opening);
 
         for (i, mut app) in frames.into_iter().enumerate() {
             app.new_folders.clear();
@@ -1449,7 +1965,30 @@ mod preview {
                 current: Vec::new(),
             });
             shoot("overview-syncing", syncing, dark);
+            // Issue #31: "Sync now" of one account while another account syncs.
+            let mut waiting = demo_app(Page::Overview);
+            if let Some(s) = &mut waiting.settings {
+                s.accounts
+                    .iter_mut()
+                    .for_each(|a| a.awaiting_selection = false);
+            }
+            waiting.syncing = Some(Syncing {
+                account: "onedrive".into(),
+                text: progress_text(128, 342, 1_210_400_000, 3_402_000_000),
+                fraction: Some(0.37),
+                current: Vec::new(),
+            });
+            waiting.sync_waiting.insert("onedrive-2".into());
+            shoot("overview-sync-waiting", waiting, dark);
             shoot("account-folders", demo_app(personal()), dark);
+            shoot("overview-on-demand", demo_on_demand(Page::Overview), dark);
+            shoot("overview-conflicts", demo_conflicts(false), dark);
+            shoot("overview-conflict-window", demo_conflicts(true), dark);
+            shoot(
+                "account-folders-on-demand",
+                demo_on_demand(personal()),
+                dark,
+            );
             let mut account = demo_app(personal());
             account.account_tab = AccountTab::Account;
             shoot("account-settings", account, dark);
@@ -1673,10 +2212,17 @@ mod preview {
             };
             for width in [1080.0, 780.0] {
                 shoot("overview", demo_app(Page::Overview), width);
+                shoot("overview-synced", demo_synced(Page::Overview), width);
                 let mut account = demo_app(personal());
                 account.account_tab = AccountTab::Account;
                 shoot("account-settings", account, width);
                 shoot("account-folders", demo_app(personal()), width);
+                shoot("overview-on-demand", demo_on_demand(Page::Overview), width);
+                shoot(
+                    "account-folders-on-demand",
+                    demo_on_demand(personal()),
+                    width,
+                );
                 let mut confirm = demo_app(personal());
                 confirm.account_tab = AccountTab::Account;
                 confirm.sign_out = Some(SignOut {
@@ -1685,6 +2231,8 @@ mod preview {
                     hidden: Vec::new(),
                 });
                 shoot("account-sign-out", confirm, width);
+                shoot("overview-conflicts", demo_conflicts(false), width);
+                shoot("overview-conflict-window", demo_conflicts(true), width);
                 shoot("settings", demo_app(Page::Settings), width);
                 let mut busy = demo_app(Page::Activity);
                 busy.syncing = Some(Syncing {

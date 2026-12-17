@@ -25,7 +25,16 @@ for zip in "${zips[@]}"; do
     work="$root/target/installer/$arch"
     rm -rf "$work"
     mkdir -p "$work"
-    unzip -q "$zip" -d "$work"
+    # Git Bash on the GitHub runners lost unzip (December 2026); the
+    # runners have 7-Zip.
+    if command -v unzip >/dev/null; then
+        unzip -q "$zip" -d "$work"
+    elif command -v 7z >/dev/null; then
+        7z x -y -bd "-o$(cygpath -w "$work")" "$(cygpath -w "$zip")" >/dev/null
+    else
+        # The tar of Windows (bsdtar) reads zip files.
+        "$(cygpath -u "$SYSTEMROOT")/System32/tar.exe" -xf "$(cygpath -w "$zip")" -C "$(cygpath -w "$work")"
+    fi
     # Git Bash changes arguments that look like paths. /D is not a path.
     MSYS_NO_PATHCONV=1 iscc /Q \
         "/DVersion=$version" "/DArch=$arch" \

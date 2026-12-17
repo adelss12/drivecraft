@@ -88,6 +88,12 @@ begin
   StopDriveCraft(ExpandConstant('{app}'));
   { The start at login (autostart.rs). }
   RegDeleteValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Run', 'DriveCraft');
+  { The file type of the placeholders (file_type.rs). }
+  RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER, 'Software\Classes\.drivecraft');
+  RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER, 'Software\Classes\DriveCraft.Placeholder');
+  { The right-click item "Free up space" (file_type.rs, register_menu). }
+  RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER, 'Software\Classes\*\shell\DriveCraft.FreeUp');
+  RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER, 'Software\Classes\Directory\shell\DriveCraft.FreeUp');
   Result := True;
 end;
 

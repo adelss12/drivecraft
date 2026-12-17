@@ -4,7 +4,7 @@
 //! Each account syncs on its own, but only one sync runs at a time: the
 //! accounts take turns.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -17,16 +17,19 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
 
+use crate::conflicts::{self, Conflict};
 use crate::i18n::{later, t, tf, tn, tnf};
 use crate::listings::{move_old_listings, remove_listings, session_name};
 use crate::nextcloud::Login;
-use crate::providers::{SignIn, provider_label, provider_of_remote};
+use crate::ondemand::{self, Change, Found, Listed, Local, OnDemand, Placeholder};
+use crate::providers::{Provider, SignIn, provider_label, provider_of_remote};
 use crate::rclone::{
     Rclone, command as rclone_command, config_section, default_config_file, find_binary,
     make_private, write_private,
 };
+use crate::settings;
 use crate::settings::{
-    Account, Settings, check_local_dir, filters_match_last_resync, is_safe_relative,
+    Account, Settings, check_local_dir, filters_match_last_resync, is_safe_relative, link_on_path,
     new_account_dir, nfc,
 };
 use crate::signin::{ConfigStep, Drive, SignInStep, config_step, expired};
@@ -72,6 +75,56 @@ pub enum Command {
         path: String,
         keep: bool,
     },
+    /// Makes a folder that is off Online only (`Account::set_online_only`).
+    /// To switch it on or off again, use `SetKeep`.
+    SetOnlineOnly {
+        account: String,
+        path: String,
+    },
+    /// "Free up space" for files and folders that the user selected in the
+    /// file manager (the right-click item). Each one must be in a folder
+    /// with files on demand; a placeholder is free already. The sync of
+    /// each account starts at once.
+    FreeUpFiles(Vec<PathBuf>),
+    /// "Download" for placeholders that the user selected in the file
+    /// manager: each file downloads in the background and does not open.
+    DownloadFiles(Vec<PathBuf>),
+    /// Makes the files in the root of an account on demand, or makes them
+    /// sync again (`Account::set_root_on_demand`). The folders in the root
+    /// keep their own state.
+    SetRootOnDemand {
+        account: String,
+        on: bool,
+    },
+    /// The answer to the question about placeholders that the user deleted
+    /// (`Account::pending_deletes`): with `delete`, DriveCraft deletes the
+    /// files online; else their placeholders come back.
+    ConfirmDeletes {
+        account: String,
+        delete: bool,
+    },
+    /// The answer to a conflict (`Account::conflicts`): `path` is its
+    /// original path. With `keep`, the path of a version, the other
+    /// versions go to the Trash and the kept version gets the original
+    /// name; the next sync sends the change online. Without it, all
+    /// versions stay, and DriveCraft forgets the conflict.
+    ResolveConflict {
+        account: String,
+        path: String,
+        keep: Option<String>,
+    },
+    /// Frees the space of a file or folder in an Online only folder: after
+    /// the next sync, each file that is the same as online becomes a
+    /// placeholder (`Account::free_up`).
+    FreeUp {
+        account: String,
+        path: String,
+    },
+    /// Opens a placeholder (`ondemand`), a local path that the system gave
+    /// DriveCraft after a double-click. A file downloads; a folder gets its
+    /// real folder with placeholders. Then `Event::PlaceholderOpened` tells
+    /// the UI what to open.
+    OpenPlaceholder(PathBuf),
     /// Keeps a new top-level local folder only on this computer.
     /// See `Event::NewLocalFolders`.
     KeepLocalOnly {
@@ -80,6 +133,9 @@ pub enum Command {
     },
     /// Syncs all accounts now, one after the other.
     SyncNow,
+    /// Syncs one account now. It starts before the other accounts that
+    /// wait, after the sync that runs now (issue #31).
+    SyncAccount(String),
     /// Reads the used and total storage of all accounts.
     RefreshAbout,
     /// Makes the next sync of an account a full resync. Use this after a
@@ -132,6 +188,23 @@ pub enum Command {
         bucket: String,
         key_id: String,
         secret: String,
+    },
+    /// Signs in with an API key (`SignIn::ApiKey`, pixeldrain). `account`
+    /// is None for a new account, else the account that signs in again.
+    SignInWithApiKey {
+        provider: String,
+        account: Option<String>,
+        key: String,
+    },
+    /// Signs in in the browser with an OAuth app of the user
+    /// (`SignIn::OwnClient`, Google Drive). `account` is None for a new
+    /// account, else the account that signs in again: then two empty values
+    /// keep the app of the account.
+    SignInWithClient {
+        provider: String,
+        account: Option<String>,
+        client_id: String,
+        client_secret: String,
     },
     /// The answer to `SignInStep::Question`, for example the code.
     SignInAnswer(String),
@@ -228,6 +301,16 @@ pub enum Event {
     },
     /// A newer release of DriveCraft exists (`update::check`).
     UpdateAvailable(crate::update::Update),
+    /// A placeholder is open (`Command::OpenPlaceholder`): `path` is the
+    /// downloaded file or the new folder. The UI opens it with the default
+    /// program, or in the file manager.
+    PlaceholderOpened {
+        account: String,
+        path: PathBuf,
+    },
+    /// The downloads of placeholders that run now (`Command::OpenPlaceholder`),
+    /// about twice a second. An empty list when the last one ends.
+    Downloads(Vec<DownloadProgress>),
 }
 
 pub type Notify = Arc<dyn Fn() + Send + Sync>;
@@ -330,6 +413,13 @@ struct Runtime {
     /// rclone starts again: the job can still run without a lock file that
     /// DriveCraft sees, so no fast switch-off (`drop_unpins`) runs.
     job_lost: bool,
+    /// True after `Command::SyncAccount`, until its sync starts. `tick`
+    /// starts such an account before the other accounts that are due.
+    requested: bool,
+    /// The lines of the file lists of bisync (path1, path2) for the
+    /// placeholders that downloaded since the last sync started
+    /// (`Engine::listing_lines`, `Engine::add_downloads_to_listings`).
+    downloaded: Vec<(String, String)>,
 }
 
 impl Runtime {
@@ -341,8 +431,39 @@ impl Runtime {
             new_folders: None,
             lock_released: false,
             job_lost: false,
+            requested: false,
+            downloaded: Vec::new(),
         }
     }
+}
+
+/// The account whose sync starts next, if one is due. One sync runs at a
+/// time: an account that the user wants to sync now (`Command::SyncAccount`)
+/// starts first, else the first account that is due. `signs_in_again` is
+/// true for an account that signs in again: it does not sync.
+fn next_due<'a>(
+    accounts: &'a [Account],
+    runtimes: &HashMap<String, Runtime>,
+    interval: Duration,
+    signs_in_again: impl Fn(&str) -> bool,
+) -> Option<&'a Account> {
+    let ready = |a: &&Account| {
+        runtimes.contains_key(&a.id)
+            && !a.awaiting_selection
+            && !a.needs_sign_in
+            && !signs_in_again(&a.id)
+    };
+    accounts
+        .iter()
+        .filter(ready)
+        .find(|a| runtimes[&a.id].requested)
+        .or_else(|| {
+            accounts.iter().filter(ready).find(|a| {
+                let r = &runtimes[&a.id];
+                r.last_sync.is_none_or(|t| t.elapsed() >= interval)
+                    || ((a.has_pending() || !a.pending_free.is_empty()) && r.last_ok)
+            })
+        })
 }
 
 /// The sync that runs now. It has one or two rclone jobs: an optional
@@ -364,8 +485,8 @@ struct RunningSync {
     live_errors: HashSet<String>,
     /// The files that this sync found blocked for the first time.
     newly_blocked: usize,
-    /// The original paths (NFC) of the conflict copies of this sync.
-    conflicts: HashSet<String>,
+    /// The conflicts of this sync, by the NFC form of the original path.
+    conflicts: BTreeMap<String, Conflict>,
     /// True when the provider stopped a transfer at the transfer limit of
     /// the account (`transfer_limit_hint`).
     transfer_limit: bool,
@@ -384,13 +505,33 @@ impl RunningSync {
             live_paths: HashSet::new(),
             live_errors: HashSet::new(),
             newly_blocked: 0,
-            conflicts: HashSet::new(),
+            conflicts: BTreeMap::new(),
             transfer_limit: false,
         }
     }
 }
 
+/// A download of a placeholder that runs in the background (`_async`).
+struct Download {
+    account: String,
+    /// The path of the file in the account.
+    path: String,
+    job: i64,
+    /// True when the file opens after the download (a double-click).
+    open: bool,
+    /// The online file before the download: its size and modification
+    /// time, for `listing_lines`. None for a remote with hashes.
+    before: Option<(u64, String)>,
+}
+
+/// The number of placeholders that DriveCraft deletes online at once,
+/// without a question, on a provider with an online trash. More, a folder,
+/// or a provider without a trash: DriveCraft asks first.
+const DELETE_LIMIT: usize = 20;
+
 struct Engine {
+    /// The downloads of placeholders that run (`poll_downloads`).
+    downloads: Vec<Download>,
     rc: Rclone,
     binary: PathBuf,
     settings: Settings,
@@ -434,6 +575,9 @@ const RCLONE_EXIT_WINDOW: Duration = Duration::from_secs(10 * 60);
 /// The rclone options that select the drive of a remote (OneDrive, kDrive).
 const KEPT_OPTIONS: &[&str] = &["drive_id", "drive_type"];
 
+/// The rclone options of the OAuth app of the user (`SignIn::OwnClient`).
+const CLIENT_OPTIONS: [&str; 2] = ["client_id", "client_secret"];
+
 /// A drive in `SignInStep::Choose`, with the rclone options that select it:
 /// `drive_id` (kDrive), and also `drive_type` (OneDrive).
 struct DriveChoice {
@@ -457,8 +601,9 @@ struct SignInRun {
     restart: bool,
     /// The config state that waits for the answer of the user.
     state: Option<String>,
-    /// Stops the thread of a sign-in in the browser (`SignIn::Browser` and
-    /// `SignIn::LoginFlow`). None for a password sign-in.
+    /// Stops the thread of a sign-in in the browser (`SignIn::Browser`,
+    /// `SignIn::OwnClient`, and `SignIn::LoginFlow`). None for a password
+    /// sign-in.
     stop: Option<Arc<AtomicBool>>,
     /// The WebDAV address of a Nextcloud account that signs in again. A
     /// sign-in as a different user must not change it: bisync would see
@@ -477,9 +622,11 @@ struct SignInRun {
     /// (`Account::remote_path`): the bucket of S3, or the folder on an SFTP
     /// server. Else empty.
     remote_path: String,
-    /// The keys of an S3 account that signs in again, before the sign-in.
-    /// If the new keys cannot read the bucket, the old keys come back.
+    /// The keys of an S3 or pixeldrain account that signs in again, before
+    /// the sign-in. If the new keys do not work, the old keys come back.
     old_keys: Vec<(&'static str, String)>,
+    /// The user of a pixeldrain key (`Account::remote_user`). Else empty.
+    remote_user: String,
 }
 
 impl SignInRun {
@@ -567,6 +714,7 @@ impl Engine {
             emit,
             self_tx,
             sync: None,
+            downloads: Vec::new(),
             runtimes,
             restart_rclone: false,
             last_folder_check: Instant::now(),
@@ -629,7 +777,7 @@ impl Engine {
     fn handle(&mut self, cmd: Command) {
         match cmd {
             Command::AddAccount { provider, value } => self.connect_account(provider, value),
-            Command::SignInAgain(id) => self.sign_in_again(&id),
+            Command::SignInAgain(id) => self.sign_in_again(&id, None),
             Command::SignInWithPassword {
                 provider,
                 account,
@@ -660,6 +808,17 @@ impl Engine {
                 key_id,
                 secret,
             ),
+            Command::SignInWithApiKey {
+                provider,
+                account,
+                key,
+            } => self.sign_in_with_api_key(provider, account, key),
+            Command::SignInWithClient {
+                provider,
+                account,
+                client_id,
+                client_secret,
+            } => self.sign_in_with_client(provider, account, [client_id, client_secret]),
             Command::SignInAnswer(answer) => self.answer_sign_in(answer),
             Command::SignInChoice(drive) => self.choose_drive(drive),
             Command::CancelSignIn => self.cancel_sign_in(),
@@ -702,11 +861,68 @@ impl Engine {
                 keep,
             } => {
                 if let Some(a) = self.settings.account_mut(&account) {
+                    let was_online_only = a.online_only.contains(&path);
                     a.set_keep(&path, keep);
+                    let pinned = was_online_only && a.pinned.contains(&path);
                     self.save();
+                    if pinned {
+                        self.remove_placeholders(&account, &path);
+                    }
                     self.check_local_folders(&account);
                 }
             }
+            Command::SetOnlineOnly { account, path } => {
+                if let Some(a) = self.settings.account_mut(&account)
+                    && a.set_online_only(&path)
+                {
+                    self.save();
+                    self.check_local_folders(&account);
+                    self.mark_due(&account);
+                }
+            }
+            Command::SetRootOnDemand { account, on } => {
+                if let Some(a) = self.settings.account_mut(&account)
+                    && a.set_root_on_demand(on)
+                {
+                    self.save();
+                    if !on {
+                        self.remove_root_placeholders(&account);
+                    }
+                    self.mark_due(&account);
+                }
+            }
+            Command::FreeUp { account, path } => {
+                if let Some(a) = self.settings.account_mut(&account)
+                    && a.free_up(&path)
+                {
+                    self.save();
+                    self.mark_due(&account);
+                }
+            }
+            Command::FreeUpFiles(files) => self.free_up_files(&files),
+            Command::DownloadFiles(files) => self.download_files(&files),
+            Command::OpenPlaceholder(file) => match self.open_placeholder(&file) {
+                Ok(Some((account, path))) => {
+                    self.emit.send(Event::PlaceholderOpened { account, path })
+                }
+                Ok(None) => {}
+                Err(e) => self.error(
+                    None,
+                    tf(
+                        "Cannot open {file}: {error}",
+                        &[
+                            ("file", &file.display().to_string()),
+                            ("error", &format!("{e:#}")),
+                        ],
+                    ),
+                ),
+            },
+            Command::ConfirmDeletes { account, delete } => self.confirm_deletes(&account, delete),
+            Command::ResolveConflict {
+                account,
+                path,
+                keep,
+            } => self.resolve_conflict(&account, &path, keep.as_deref()),
             Command::KeepLocalOnly { account, name } => {
                 if is_safe_relative(&name)
                     && !name.contains('/')
@@ -720,6 +936,12 @@ impl Engine {
             Command::SyncNow => {
                 for r in self.runtimes.values_mut() {
                     r.last_sync = None;
+                }
+            }
+            Command::SyncAccount(id) => {
+                if let Some(r) = self.runtimes.get_mut(&id) {
+                    r.last_sync = None;
+                    r.requested = true;
                 }
             }
             Command::RefreshAbout => self.refresh_about_all(),
@@ -824,6 +1046,7 @@ impl Engine {
             drives: Vec::new(),
             remote_path: String::new(),
             old_keys: Vec::new(),
+            remote_user: String::new(),
         };
         if matches!(p.sign_in, SignIn::LoginFlow) {
             // The value of the field is the server address.
@@ -926,14 +1149,20 @@ impl Engine {
         });
     }
 
-    fn sign_in_again(&mut self, id: &str) {
+    /// Signs in to an account again in the browser. `client` is a new
+    /// client ID and secret for `SignIn::OwnClient`, else the remote keeps
+    /// its own.
+    fn sign_in_again(&mut self, id: &str, client: Option<[String; 2]>) {
         let Some(account) = self.settings.account(id).cloned() else {
             return;
         };
         let Some(p) = crate::providers::provider(&account.provider) else {
             return;
         };
-        if !matches!(p.sign_in, SignIn::Browser | SignIn::LoginFlow) {
+        if !matches!(
+            p.sign_in,
+            SignIn::Browser | SignIn::LoginFlow | SignIn::OwnClient { .. }
+        ) {
             self.error(
                 Some(id),
                 tf(
@@ -959,6 +1188,7 @@ impl Engine {
             drives: Vec::new(),
             remote_path: String::new(),
             old_keys: Vec::new(),
+            remote_user: String::new(),
         };
         if matches!(p.sign_in, SignIn::LoginFlow) {
             // The same server and the same user as before.
@@ -1001,6 +1231,154 @@ impl Engine {
                     return;
                 }
             },
+        };
+        if let Some(client) = client {
+            // The old app and its token come back if the sign-in fails
+            // (`restore_keys`): a token works only with the app that got it.
+            match self.rc.call("config/get", json!({ "name": id })) {
+                Ok(remote) => {
+                    run.old_keys = CLIENT_OPTIONS
+                        .iter()
+                        .map(|&k| (k, remote[k].as_str().unwrap_or_default().to_string()))
+                        .collect();
+                    if let Some(token) = remote["token"].as_str() {
+                        run.old_keys.push(("token", token.to_string()));
+                    }
+                }
+                Err(e) => {
+                    self.error(
+                        Some(id),
+                        tf(
+                            "Cannot sign in again: {error}",
+                            &[("error", &format!("{e:#}"))],
+                        ),
+                    );
+                    return;
+                }
+            }
+            let new: Vec<_> = CLIENT_OPTIONS.iter().copied().zip(client).collect();
+            if let Err(e) = self.set_options(id, &new) {
+                self.error(
+                    Some(id),
+                    tf(
+                        "Cannot sign in again: {error}",
+                        &[("error", &format!("{e:#}"))],
+                    ),
+                );
+                // The update can fail after it wrote a part of the values.
+                self.restore_keys(&run);
+                return;
+            }
+        }
+        self.browser_sign_in(run, None);
+    }
+
+    /// Signs in with an OAuth app of the user (`SignIn::OwnClient`). A new
+    /// account gets its rclone remote with the client ID and secret first,
+    /// through the local API of rclone. That stops at the question of the
+    /// browser sign-in, so `config reconnect` then signs in, as for a
+    /// sign-in again.
+    fn sign_in_with_client(
+        &mut self,
+        provider: String,
+        account: Option<String>,
+        [client_id, client_secret]: [String; 2],
+    ) {
+        let Some(p) = crate::providers::provider(&provider)
+            .filter(|p| matches!(p.sign_in, SignIn::OwnClient { .. }))
+        else {
+            self.error(
+                account.as_deref(),
+                tf(
+                    "DriveCraft does not support \"{provider}\".",
+                    &[("provider", &provider)],
+                ),
+            );
+            return;
+        };
+        let (client_id, client_secret) = (client_id.trim(), client_secret.trim());
+        let keep = client_id.is_empty() && client_secret.is_empty();
+        if let Some(id) = &account
+            && keep
+        {
+            return self.sign_in_again(id, None);
+        }
+        if !crate::google::client_id(client_id) || !crate::google::client_secret(client_secret) {
+            let text = t("The client ID or the client secret is not valid.");
+            match &account {
+                Some(id) => self.error(
+                    Some(id),
+                    tf("Cannot sign in again: {error}", &[("error", text)]),
+                ),
+                None => self.error(
+                    None,
+                    tf("Cannot connect the account: {error}", &[("error", text)]),
+                ),
+            }
+            return;
+        }
+        let client = [client_id.to_string(), client_secret.to_string()];
+        if let Some(id) = &account {
+            // Only an account of this provider gets a new app.
+            if self.settings.account(id).map(|a| a.provider.as_str()) != Some(p.id) {
+                return;
+            }
+            return self.sign_in_again(id, Some(client));
+        }
+        if !p.available || self.sign_in_runs() {
+            return;
+        }
+        let id = self.unused_remote(p.id);
+        let mut parameters: serde_json::Map<String, Value> = p
+            .options
+            .iter()
+            .map(|(k, v)| (k.to_string(), Value::from(*v)))
+            .collect();
+        for (k, v) in CLIENT_OPTIONS.iter().zip(client) {
+            parameters.insert(k.to_string(), Value::from(v));
+        }
+        // Without a terminal, rclone stops at the first question ("Use web
+        // browser to automatically authenticate?"), after it saved the
+        // remote. DriveCraft does not answer it here: rclone would wait for
+        // the browser in the rc server.
+        let created = self.rc.call(
+            "config/create",
+            json!({
+                "name": id,
+                "type": p.backend,
+                "parameters": parameters,
+                "opt": { "nonInteractive": true },
+            }),
+        );
+        let error = match &created {
+            Ok(out) => out["Error"]
+                .as_str()
+                .filter(|e| !e.is_empty())
+                .map(String::from),
+            Err(e) => Some(format!("{e:#}")),
+        };
+        if let Some(e) = error {
+            let _ = self.rc.call("config/delete", json!({ "name": id }));
+            self.error(
+                None,
+                tf("Cannot connect the account: {error}", &[("error", &e)]),
+            );
+            return;
+        }
+        let run = SignInRun {
+            id,
+            provider,
+            again: false,
+            forget: Vec::new(),
+            restart: false,
+            state: None,
+            stop: None,
+            webdav_url: None,
+            kept: Vec::new(),
+            drives: Vec::new(),
+            remote_path: String::new(),
+            old_keys: Vec::new(),
+            remote_user: String::new(),
         };
         self.browser_sign_in(run, None);
     }
@@ -1205,6 +1583,7 @@ impl Engine {
             drives: Vec::new(),
             remote_path: String::new(),
             old_keys: Vec::new(),
+            remote_user: String::new(),
         };
         if again && !session_keys.is_empty() {
             // Without the old session, rclone signs in with the password.
@@ -1381,6 +1760,7 @@ impl Engine {
             drives: Vec::new(),
             remote_path: remote_path.clone(),
             old_keys: Vec::new(),
+            remote_user: String::new(),
         };
         self.emit.send(Event::SignIn(SignInStep::Working {
             account: run.account(),
@@ -1497,9 +1877,27 @@ impl Engine {
                 ),
             );
         }
+        let tmp = crate::sftp::TempDir::new(&Settings::dir(), id)?;
+        // Before the first upload (`authorized_keys`). A Storage Box has no
+        // hash check already. An account that signs in again keeps its
+        // settings.
+        if !again
+            && remote["disable_hashcheck"].as_str() != Some("true")
+            && crate::sftp::hash_check_fails(&self.rc, id, tmp.path())?
+        {
+            self.set_options(id, &[("disable_hashcheck", "true".to_string())])?;
+            let _ = self.rc.call("fscache/clear", json!({}));
+            self.log(
+                None,
+                tf(
+                    "The server {server} does not give the correct hashes of its files. \
+                     DriveCraft compares only sizes and modification times.",
+                    &[("server", &host)],
+                ),
+            );
+        }
         let key_file = crate::sftp::key_file(&Settings::dir(), id);
         let public = crate::sftp::device_key(&key_file)?;
-        let tmp = crate::sftp::TempDir::new(&Settings::dir(), id)?;
         let added = crate::sftp::install_key(&self.rc, id, &public, tmp.path())?;
         if added {
             self.log(
@@ -1580,22 +1978,7 @@ impl Engine {
             );
             return;
         }
-        if account
-            .as_deref()
-            .is_some_and(|id| self.settings.account(id).is_none())
-        {
-            return;
-        }
-        // A sync that runs uses the old sign-in. Its error would stop the
-        // account again after a new sign-in that works.
-        if account
-            .as_deref()
-            .is_some_and(|id| self.sync.as_ref().is_some_and(|s| s.account == id))
-        {
-            self.error(
-                account.as_deref(),
-                t("Wait until the sync is complete, then sign in again.").into(),
-            );
+        if !self.may_sign_in_with_keys(account.as_deref()) {
             return;
         }
         let key_id = key_id.trim();
@@ -1637,23 +2020,148 @@ impl Engine {
             }
             remote_path = bucket;
         }
+        parameters.insert("access_key_id".into(), json!(key_id));
+        parameters.insert("secret_access_key".into(), json!(secret.trim()));
+        self.start_key_sign_in(
+            p,
+            account,
+            parameters,
+            [remote_path, String::new()],
+            &["access_key_id", "secret_access_key"],
+        );
+    }
+
+    /// Signs in with an API key (`SignIn::ApiKey`, pixeldrain). The key goes
+    /// to rclone through its API, never on a command line.
+    /// `sign_in_complete` then lists the root with it.
+    fn sign_in_with_api_key(&mut self, provider: String, account: Option<String>, key: String) {
+        let Some(p) =
+            crate::providers::provider(&provider).filter(|p| p.available || account.is_some())
+        else {
+            self.error(
+                None,
+                tf(
+                    "DriveCraft does not support \"{provider}\".",
+                    &[("provider", &provider)],
+                ),
+            );
+            return;
+        };
+        let SignIn::ApiKey { key: option, .. } = p.sign_in else {
+            self.error(
+                None,
+                tf(
+                    "{provider} does not use an API key.",
+                    &[("provider", p.label)],
+                ),
+            );
+            return;
+        };
+        if !self.may_sign_in_with_keys(account.as_deref()) {
+            return;
+        }
+        let key = key.trim();
+        if !crate::pixeldrain::api_key(key) {
+            self.error(account.as_deref(), t("Type the API key.").into());
+            return;
+        }
+        if self.sign_in_runs() {
+            return;
+        }
+        // Ask pixeldrain first: a key that does not work never goes to the
+        // rclone file, and a sign-in again must give the same user.
+        self.emit.send(Event::SignIn(SignInStep::Working {
+            account: account.clone(),
+        }));
+        let user = crate::pixeldrain::user(key);
+        self.emit.send(Event::SignIn(SignInStep::Idle));
+        let user = match user {
+            Ok(user) => user,
+            Err(e) => {
+                let e = format!("{e:#}");
+                let text = match account {
+                    Some(_) => tf("Cannot sign in again: {error}", &[("error", &e)]),
+                    None => tf("Cannot connect the account: {error}", &[("error", &e)]),
+                };
+                self.error(account.as_deref(), text);
+                return;
+            }
+        };
+        let old_user = account
+            .as_deref()
+            .and_then(|id| self.settings.account(id))
+            .map(|a| a.remote_user.clone())
+            .unwrap_or_default();
+        if !old_user.is_empty() && old_user != user {
+            self.error(
+                account.as_deref(),
+                tf(
+                    "This API key is of the pixeldrain user \"{user}\", not of \"{old}\". \
+                     Sign in again with a key of \"{old}\". To sync the files of \"{user}\", \
+                     add a new account.",
+                    &[("user", &user), ("old", &old_user)],
+                ),
+            );
+            return;
+        }
+        let mut parameters = serde_json::Map::new();
+        if account.is_none() {
+            for (k, v) in p.options {
+                parameters.insert(k.to_string(), json!(v));
+            }
+        }
+        parameters.insert(option.into(), json!(key));
+        self.start_key_sign_in(p, account, parameters, [String::new(), user], &[option]);
+    }
+
+    /// False when a sign-in with keys cannot start for `account` (None for a
+    /// new account): the account does not exist, or it syncs now.
+    fn may_sign_in_with_keys(&mut self, account: Option<&str>) -> bool {
+        if account.is_some_and(|id| self.settings.account(id).is_none()) {
+            return false;
+        }
+        // A sync that runs uses the old sign-in. Its error would stop the
+        // account again after a new sign-in that works.
+        if account.is_some_and(|id| self.sync.as_ref().is_some_and(|s| s.account == id)) {
+            self.error(
+                account,
+                t("Wait until the sync is complete, then sign in again.").into(),
+            );
+            return false;
+        }
+        true
+    }
+
+    /// Sends the keys of a sign-in with keys (`SignIn::Keys`, `SignIn::ApiKey`)
+    /// to rclone, with the `Account::remote_path` and the
+    /// `Account::remote_user` of a new account. `key_names` are the rclone
+    /// options of the keys: an account that signs in again gets the old
+    /// values back if the new keys do not work (`restore_keys`).
+    fn start_key_sign_in(
+        &mut self,
+        p: &Provider,
+        account: Option<String>,
+        parameters: serde_json::Map<String, Value>,
+        [remote_path, remote_user]: [String; 2],
+        key_names: &[&'static str],
+    ) {
         if self.sign_in_runs() {
             return;
         }
         let again = account.is_some();
         let id = match account {
             Some(id) => id,
-            None => self.unused_remote(&provider),
+            None => self.unused_remote(p.id),
         };
         // The keys before a sign-in again: they come back if the new keys
-        // cannot read the bucket (`restore_keys`).
+        // cannot read the remote (`restore_keys`).
         let mut old_keys = Vec::new();
         if again {
             match self.rc.call("config/get", json!({ "name": id })) {
                 Ok(remote) => {
-                    old_keys = ["access_key_id", "secret_access_key"]
-                        .into_iter()
-                        .filter_map(|k| remote[k].as_str().map(|v| (k, v.to_string())))
+                    old_keys = key_names
+                        .iter()
+                        .filter_map(|&k| remote[k].as_str().map(|v| (k, v.to_string())))
                         .collect();
                 }
                 Err(e) => {
@@ -1668,11 +2176,9 @@ impl Engine {
                 }
             }
         }
-        parameters.insert("access_key_id".into(), json!(key_id));
-        parameters.insert("secret_access_key".into(), json!(secret.trim()));
         let run = SignInRun {
             id: id.clone(),
-            provider: provider.clone(),
+            provider: p.id.to_string(),
             again,
             forget: Vec::new(),
             restart: false,
@@ -1683,6 +2189,7 @@ impl Engine {
             drives: Vec::new(),
             remote_path,
             old_keys,
+            remote_user,
         };
         self.emit.send(Event::SignIn(SignInStep::Working {
             account: run.account(),
@@ -1703,11 +2210,12 @@ impl Engine {
         self.config_answer(out);
     }
 
-    /// Lists the bucket (or the folder in it) of an S3 sign-in, so that a
-    /// wrong key, a wrong region, or a missing bucket stops the sign-in with
-    /// a clear reason. A folder that does not exist yet is accepted: S3 has
-    /// no real folders, and the first upload makes it.
-    fn check_bucket(&mut self, run: &SignInRun) -> Result<(), String> {
+    /// Lists the remote of a sign-in with keys, so that a wrong key stops the
+    /// sign-in with a clear reason. S3: the bucket (or the folder in it), so
+    /// that a wrong region or a missing bucket stops it too. A folder that
+    /// does not exist yet is accepted: S3 has no real folders, and the first
+    /// upload makes it. pixeldrain: the root of the filesystem.
+    fn check_keys(&mut self, run: &SignInRun) -> Result<(), String> {
         let remote_path = if run.again {
             self.settings
                 .account(&run.id)
@@ -1729,16 +2237,20 @@ impl Engine {
         );
         // The cached remote keeps these limits: the syncs need the normal ones.
         let _ = self.rc.call("fscache/clear", json!({}));
+        let explain = match crate::providers::provider(&run.provider).map(|p| &p.sign_in) {
+            Some(SignIn::ApiKey { .. }) => crate::pixeldrain::explain,
+            _ => crate::s3::explain,
+        };
         result.map(|_| ()).map_err(|e| {
             let e = format!("{e:#}");
-            match crate::s3::explain(&e) {
+            match explain(&e) {
                 Some(reason) => t(reason).to_string(),
                 None => e,
             }
         })
     }
 
-    /// Writes back the keys of an S3 account that signed in again with keys
+    /// Writes back the keys of an account that signed in again with keys
     /// that do not work (`SignInRun::old_keys`).
     fn restore_keys(&mut self, run: &SignInRun) {
         if run.old_keys.is_empty() {
@@ -1844,6 +2356,7 @@ impl Engine {
         };
         self.emit.send(Event::SignIn(SignInStep::Idle));
         if run.again {
+            self.restore_keys(&run);
             self.forget_password(&run);
             self.error(
                 Some(&run.id),
@@ -1889,11 +2402,11 @@ impl Engine {
             return;
         };
         // S3: the keys must read the bucket. DriveCraft never makes one.
+        // pixeldrain: the API key must read the filesystem.
         if crate::providers::provider(&run.provider)
-            .is_some_and(|p| matches!(p.sign_in, SignIn::Keys))
-            && let Err(e) = self.check_bucket(&run)
+            .is_some_and(|p| matches!(p.sign_in, SignIn::Keys | SignIn::ApiKey { .. }))
+            && let Err(e) = self.check_keys(&run)
         {
-            self.restore_keys(&run);
             self.signing_in = Some(run);
             return self.sign_in_failed(e);
         }
@@ -2075,6 +2588,12 @@ impl Engine {
                 );
                 return;
             }
+            if !run.remote_user.is_empty()
+                && let Some(a) = self.settings.account_mut(&run.id)
+            {
+                a.remote_user = run.remote_user.clone();
+                self.save();
+            }
             self.forget_password(&run);
             return;
         }
@@ -2104,6 +2623,7 @@ impl Engine {
         }
         let _ = self.rc.call("fscache/clear", json!({}));
         if let Err(e) = self.list_dir(&run.id, "") {
+            self.restore_keys(&run);
             self.forget_password(&run);
             self.error(
                 Some(&run.id),
@@ -2119,6 +2639,9 @@ impl Engine {
             return;
         };
         a.needs_sign_in = false;
+        if !run.remote_user.is_empty() {
+            a.remote_user = run.remote_user.clone();
+        }
         let name = a.name.clone();
         self.save();
         self.log(
@@ -2191,8 +2714,12 @@ impl Engine {
             else {
                 continue;
             };
-            // The S3 keys of a new account that never connected.
-            if matches!(p.sign_in, SignIn::Keys) {
+            // The S3 or pixeldrain keys, or the Google app, of a new account
+            // that never connected.
+            if matches!(
+                p.sign_in,
+                SignIn::Keys | SignIn::ApiKey { .. } | SignIn::OwnClient { .. }
+            ) {
                 if self.settings.account(name).is_none()
                     && let Err(e) = self.rc.call("config/delete", json!({ "name": name }))
                 {
@@ -2264,6 +2791,11 @@ impl Engine {
             Some(SignIn::SshKey { .. }) => tf(
                 "The server of \"{name}\" does not accept the key of this computer. Sign in \
                  again to continue the sync.",
+                &[("name", &name)],
+            ),
+            Some(SignIn::ApiKey { .. }) => tf(
+                "The API key of \"{name}\" does not work. Sign in again with a new key to \
+                 continue the sync.",
                 &[("name", &name)],
             ),
             _ => tf(
@@ -2937,6 +3469,1138 @@ impl Engine {
         Ok(names)
     }
 
+    // ----- files on demand -----
+
+    /// The files and folders in `folder` online, for `ondemand::plan_folder`.
+    fn list_entries(&self, a: &Account, folder: &str) -> Result<Vec<Listed>> {
+        let v = self.rc.call(
+            "operations/list",
+            json!({ "fs": a.remote_fs(), "remote": folder, "opt": {} }),
+        )?;
+        Ok(v["list"]
+            .as_array()
+            .map(|list| {
+                list.iter()
+                    .filter_map(|e| {
+                        Some(Listed {
+                            name: e["Name"].as_str()?.to_string(),
+                            is_dir: e["IsDir"].as_bool().unwrap_or(false),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
+    /// Makes the placeholders of an account match its files online, before a
+    /// sync. First it finds the placeholders that the user renamed, moved,
+    /// or deleted (`OnDemand::detect`) and does the same online. Then it
+    /// lists each open folder of the Online only folders, and makes or
+    /// removes placeholders (`ondemand::plan_folder`). A folder that
+    /// DriveCraft cannot list keeps its placeholders and rules. Returns the
+    /// state, whose rules the sync uses. A state file that DriveCraft cannot
+    /// read stops the sync: without the rules, bisync would download all
+    /// files.
+    fn refresh_placeholders(&mut self, a: &Account) -> Result<OnDemand> {
+        let file = OnDemand::file(&a.id);
+        let mut state = OnDemand::load(&file)
+            .with_context(|| t("cannot read the list of the files that are only online"))?;
+        let roots = a.ondemand_roots();
+        if roots.is_empty() {
+            if !state.is_empty() {
+                state = OnDemand::default();
+                state.save(&file)?;
+            }
+            return Ok(state);
+        }
+        state.keep_roots(&roots);
+        let found = state.detect(&a.local_dir, &roots);
+        if !found.is_empty() {
+            self.apply_found(a, &mut state, found);
+            state.save(&file)?;
+        }
+        let a = self
+            .settings
+            .account(&a.id)
+            .cloned()
+            .unwrap_or_else(|| a.clone());
+        for root in &a.online_only {
+            if ondemand::local_kind(&a.local_dir, root) == Local::Missing
+                && !link_on_path(&a.local_dir, root)
+            {
+                fs::create_dir_all(a.local_dir.join(root))?;
+            }
+        }
+        // A file that was on this computer after the last sync, and that is
+        // missing now, was deleted by the user: bisync deletes it online, so
+        // it gets no placeholder.
+        let was_local: HashSet<String> = self
+            .runtimes
+            .get(&a.id)
+            .and_then(|r| r.last_files.as_ref())
+            .filter(|s| s.matches(&a.remote_fs(), &a.local_dir))
+            .map(|s| s.files.keys().map(|p| nfc(p)).collect())
+            .unwrap_or_default();
+        // The deletes that wait for the answer of the user keep their state:
+        // no placeholder comes back for them.
+        let waiting: Vec<String> = a.pending_deletes.iter().map(|p| nfc(p)).collect();
+        let waits = |path: &str| {
+            let path = nfc(path);
+            waiting
+                .iter()
+                .any(|w| path == *w || settings::is_strictly_under(&path, w))
+        };
+        let mut queue: std::collections::VecDeque<String> =
+            state.open_folders.iter().cloned().collect();
+        // The root "" plans only the files in the root of the account.
+        if a.root_on_demand {
+            queue.push_back(String::new());
+        }
+        let mut done = HashSet::new();
+        while let Some(folder) = queue.pop_front() {
+            let open = folder.is_empty() || state.is_open(&folder);
+            if !done.insert(nfc(&folder)) || !open || (!folder.is_empty() && waits(&folder)) {
+                continue;
+            }
+            let listed = match self.list_entries(&a, &folder) {
+                Ok(listed) => listed,
+                Err(e) => {
+                    self.log(
+                        Some(&a.id),
+                        tf(
+                            "Cannot list \"{folder}\" online, so its placeholders stay as they are: {error}",
+                            &[("folder", &folder), ("error", &format!("{e:#}"))],
+                        ),
+                    );
+                    continue;
+                }
+            };
+            let plan = ondemand::plan_folder(
+                &state,
+                &folder,
+                &listed,
+                |p| ondemand::local_kind(&a.local_dir, p),
+                |p| was_local.contains(&nfc(p)),
+            );
+            for change in plan {
+                if matches!(change, Change::Restore(_) | Change::Close(_)) && waits(change.path()) {
+                    continue;
+                }
+                if let Change::Open(path) = &change {
+                    queue.push_back(path.clone());
+                }
+                if let Change::RealFile(path) = &change {
+                    self.log(
+                        Some(&a.id),
+                        tf(
+                            "\"{file}\" is only online, but a file with this name is on this \
+                             computer. DriveCraft gives the local file a conflict name, and \
+                             syncs it.",
+                            &[("file", path)],
+                        ),
+                    );
+                }
+                if let Err(e) = state.apply(&a.local_dir, &change) {
+                    self.error(
+                        Some(&a.id),
+                        tf(
+                            "Cannot update the placeholder of {path}: {error}",
+                            &[
+                                (
+                                    "path",
+                                    &a.local_dir.join(change.path()).display().to_string(),
+                                ),
+                                ("error", &e.to_string()),
+                            ],
+                        ),
+                    );
+                }
+            }
+        }
+        state.record_ids(&a.local_dir, &a.ondemand_roots());
+        state.save(&file)?;
+        Ok(state)
+    }
+
+    /// The rclone path of `path` in the account, for a call that takes only
+    /// `fs` (a folder move).
+    fn remote_path(a: &Account, path: &str) -> String {
+        format!("{}{path}", a.remote_fs())
+    }
+
+    /// True when `path` exists online. An error counts as true, so that no
+    /// move overwrites a file that DriveCraft did not see.
+    fn exists_online(&self, a: &Account, path: &str) -> bool {
+        self.rc
+            .call(
+                "operations/stat",
+                json!({ "fs": a.remote_fs(), "remote": path }),
+            )
+            .map_or(true, |v| !v["item"].is_null())
+    }
+
+    /// Does online what the user did to placeholders (`OnDemand::detect`):
+    /// renames and moves at once; a removed suffix downloads the file; deletes
+    /// at once only for a few files on a provider with an online trash, else
+    /// after a question (`Account::pending_deletes`).
+    fn apply_found(&mut self, a: &Account, state: &mut OnDemand, found: Vec<Found>) {
+        let mut deletes = Vec::new();
+        for f in found {
+            match f {
+                Found::Moved { from, to, folder } => self.move_online(a, state, &from, &to, folder),
+                Found::Unsuffixed { from, to } => self.unsuffixed(a, state, &from, &to),
+                Found::Deleted { path, folder } => deletes.push((path, folder)),
+            }
+        }
+        deletes.retain(|(p, _)| !a.pending_deletes.contains(p));
+        if deletes.is_empty() {
+            return;
+        }
+        let backend = crate::providers::provider(&a.provider).map_or("", |p| p.backend);
+        let ask = !ondemand::has_online_trash(backend)
+            || !a.pending_deletes.is_empty()
+            || deletes.len() > DELETE_LIMIT
+            || deletes.iter().any(|(_, folder)| *folder);
+        if ask {
+            let count = deletes.len();
+            if let Some(account) = self.settings.account_mut(&a.id) {
+                account
+                    .pending_deletes
+                    .extend(deletes.into_iter().map(|(p, _)| p));
+            }
+            self.save();
+            self.log(
+                Some(&a.id),
+                tn(
+                    count,
+                    "You deleted {n} placeholder. DriveCraft asks before it deletes the file online.",
+                    "You deleted {n} placeholders. DriveCraft asks before it deletes the files online.",
+                ),
+            );
+            return;
+        }
+        for (path, folder) in deletes {
+            self.delete_online(a, state, &path, folder);
+        }
+    }
+
+    /// Deletes a file or folder online, and forgets it. An error keeps it:
+    /// its placeholder comes back at the next sync.
+    fn delete_online(&mut self, a: &Account, state: &mut OnDemand, path: &str, folder: bool) {
+        let call = if folder {
+            "operations/purge"
+        } else {
+            "operations/deletefile"
+        };
+        match self
+            .rc
+            .call(call, json!({ "fs": a.remote_fs(), "remote": path }))
+        {
+            Ok(_) => {
+                state.forget(path);
+                let _ = ondemand::remove_placeholders_under(&a.local_dir, path);
+                self.log(
+                    Some(&a.id),
+                    tf("\"{file}\" is deleted online too.", &[("file", path)]),
+                );
+            }
+            Err(e) => self.error(
+                Some(&a.id),
+                tf(
+                    "Cannot delete {file} online: {error}",
+                    &[("file", path), ("error", &format!("{e:#}"))],
+                ),
+            ),
+        }
+    }
+
+    /// Renames or moves a file or folder online, as the user did with its
+    /// placeholder or open folder. A path that exists online stops the move:
+    /// the moved placeholder goes, and the old one comes back. Outside the
+    /// Online only folders, the entry leaves the state: the sync downloads
+    /// it there.
+    fn move_online(
+        &mut self,
+        a: &Account,
+        state: &mut OnDemand,
+        from: &str,
+        to: &str,
+        folder: bool,
+    ) {
+        let open = state.is_open(from);
+        if !is_safe_relative(to) || nfc(to) == nfc(from) {
+            return;
+        }
+        if self.exists_online(a, to) {
+            self.error(
+                Some(&a.id),
+                tf(
+                    "Cannot move {file} to {target} online, because {target} exists online.",
+                    &[("file", from), ("target", to)],
+                ),
+            );
+            if !open {
+                let _ = ondemand::remove_placeholder(&a.local_dir, to);
+            }
+            return;
+        }
+        let moved = if folder {
+            self.rc.call(
+                "sync/move",
+                json!({
+                    "srcFs": Self::remote_path(a, from),
+                    "dstFs": Self::remote_path(a, to),
+                    "deleteEmptySrcDirs": true,
+                }),
+            )
+        } else {
+            self.rc.call(
+                "operations/movefile",
+                json!({
+                    "srcFs": a.remote_fs(),
+                    "srcRemote": from,
+                    "dstFs": a.remote_fs(),
+                    "dstRemote": to,
+                }),
+            )
+        };
+        if let Err(e) = moved {
+            self.error(
+                Some(&a.id),
+                tf(
+                    "Cannot move {file} to {target} online: {error}",
+                    &[("file", from), ("target", to), ("error", &format!("{e:#}"))],
+                ),
+            );
+            if !open {
+                let _ = ondemand::remove_placeholder(&a.local_dir, to);
+            }
+            return;
+        }
+        if a.is_online_only(ondemand::parent(to)) {
+            state.rename(from, to);
+        } else {
+            state.forget(from);
+            if open {
+                let _ = ondemand::remove_placeholders_under(&a.local_dir, to);
+            } else {
+                let _ = ondemand::remove_placeholder(&a.local_dir, to);
+            }
+        }
+        self.log(
+            Some(&a.id),
+            tf(
+                "\"{file}\" is now \"{target}\" online too.",
+                &[("file", from), ("target", to)],
+            ),
+        );
+    }
+
+    /// The user removed the suffix of a placeholder: the file downloads to
+    /// that name (after a move online, if the name changed).
+    fn unsuffixed(&mut self, a: &Account, state: &mut OnDemand, from: &str, to: &str) {
+        if nfc(from) != nfc(to) {
+            if !is_safe_relative(to) || self.exists_online(a, to) {
+                let _ = ondemand::remove_empty_file(&a.local_dir, to);
+                return;
+            }
+            self.move_online(a, state, from, to, false);
+        }
+        if let Err(e) = ondemand::remove_empty_file(&a.local_dir, to) {
+            self.error(
+                Some(&a.id),
+                tf(
+                    "Cannot download {file}: {error}",
+                    &[("file", to), ("error", &e.to_string())],
+                ),
+            );
+            return;
+        }
+        if state.placeholder(to).is_some()
+            && let Err(e) = self.start_download(a, to, false)
+        {
+            self.error(
+                Some(&a.id),
+                tf(
+                    "Cannot download {file}: {error}",
+                    &[("file", to), ("error", &format!("{e:#}"))],
+                ),
+            );
+        }
+    }
+
+    /// The answer to a conflict (`Command::ResolveConflict`).
+    fn resolve_conflict(&mut self, id: &str, path: &str, keep: Option<&str>) {
+        if self.sync.as_ref().is_some_and(|s| s.account == id) {
+            self.error(
+                Some(id),
+                t("This account syncs now. Wait until the sync is complete.").into(),
+            );
+            return;
+        }
+        let Some(a) = self.settings.account(id) else {
+            return;
+        };
+        let Some(conflict) = a.conflicts.iter().find(|c| c.path == path).cloned() else {
+            return;
+        };
+        let local_dir = a.local_dir.clone();
+        // The same checks as before a sync: never change files in a folder
+        // that DriveCraft must not touch.
+        if let Err(e) = check_local_dir(&local_dir, &home(), &self.settings.other_account_dirs(id))
+        {
+            self.error(Some(id), format!("{e:#}"));
+            return;
+        }
+        if let Some(keep) = keep {
+            if let Err(e) = conflicts::resolve(&local_dir, &conflict, keep, move_to_trash) {
+                self.error(
+                    Some(id),
+                    tf(
+                        "Cannot keep the version of \"{file}\": {error}",
+                        &[("file", path), ("error", &format!("{e:#}"))],
+                    ),
+                );
+                return;
+            }
+            self.log(
+                Some(id),
+                tf(
+                    "DriveCraft keeps one version of \"{file}\". The other versions are in \
+                     the Trash. The next sync sends the change online.",
+                    &[("file", path)],
+                ),
+            );
+            // Send the change online soon.
+            self.mark_due(id);
+        } else {
+            self.log(
+                Some(id),
+                tf(
+                    "DriveCraft keeps all versions of \"{file}\".",
+                    &[("file", path)],
+                ),
+            );
+        }
+        if let Some(a) = self.settings.account_mut(id) {
+            a.conflicts.retain(|c| c.path != path);
+        }
+        self.save();
+    }
+
+    /// The answer to the delete question (`Command::ConfirmDeletes`). With
+    /// `delete`, each placeholder that is still missing is deleted online.
+    /// Without it, the placeholders come back at the next sync.
+    fn confirm_deletes(&mut self, id: &str, delete: bool) {
+        let Some(a) = self.settings.account(id).cloned() else {
+            return;
+        };
+        if let Some(account) = self.settings.account_mut(id) {
+            account.pending_deletes.clear();
+        }
+        self.save();
+        if !delete {
+            self.log(
+                Some(id),
+                t("The files stay online. Their placeholders come back at the next sync.").into(),
+            );
+            self.mark_due(id);
+            return;
+        }
+        let file = OnDemand::file(id);
+        let mut state = match OnDemand::load(&file) {
+            Ok(state) => state,
+            Err(e) => {
+                self.error(
+                    Some(id),
+                    tf(
+                        "Cannot delete the files online: {error}",
+                        &[("error", &format!("{e:#}"))],
+                    ),
+                );
+                return;
+            }
+        };
+        for path in &a.pending_deletes {
+            let open = state.is_open(path);
+            let folder = open || matches!(state.placeholder(path), Some(Placeholder::Folder(_)));
+            let local = if open {
+                path.clone()
+            } else {
+                format!("{path}{}", ondemand::SUFFIX)
+            };
+            // The user can have made the placeholder again since then.
+            if (open || state.placeholder(path).is_some())
+                && ondemand::local_kind(&a.local_dir, &local) == Local::Missing
+            {
+                self.delete_online(&a, &mut state, path, folder);
+            }
+        }
+        if let Err(e) = state.save(&file) {
+            self.error(
+                Some(id),
+                tf(
+                    "Cannot delete the files online: {error}",
+                    &[("error", &format!("{e:#}"))],
+                ),
+            );
+        }
+    }
+
+    /// Starts the download of `path` in the background (an `_async` rclone
+    /// job, `poll_downloads`), to a hidden partial file. With `open`, the
+    /// file opens when it is complete.
+    fn start_download(&mut self, a: &Account, path: &str, open: bool) -> Result<()> {
+        if self
+            .downloads
+            .iter()
+            .any(|d| d.account == a.id && nfc(&d.path) == nfc(path))
+        {
+            return Ok(());
+        }
+        let before = if self.remote_has_hashes(a) {
+            None
+        } else {
+            self.stat_file(&a.remote_fs(), path)
+                .map(|(_, size, time)| (size, time))
+        };
+        let v = self.rc.call(
+            "operations/copyfile",
+            json!({
+                "srcFs": a.remote_fs(),
+                "srcRemote": path,
+                "dstFs": a.local_dir,
+                "dstRemote": ondemand::partial_path(path),
+                "_async": true,
+            }),
+        )?;
+        let job = v["jobid"]
+            .as_i64()
+            .with_context(|| t("rclone did not return a job id"))?;
+        self.downloads.push(Download {
+            account: a.id.clone(),
+            path: path.to_string(),
+            job,
+            open,
+            before,
+        });
+        self.log(
+            Some(&a.id),
+            tf("Downloading \"{file}\"…", &[("file", path)]),
+        );
+        Ok(())
+    }
+
+    /// Finishes the downloads whose rclone job ended.
+    fn poll_downloads(&mut self) {
+        let mut i = 0;
+        let mut running = Vec::new();
+        while i < self.downloads.len() {
+            let job = self.downloads[i].job;
+            let status = self.rc.call("job/status", json!({ "jobid": job }));
+            let finished = status
+                .as_ref()
+                .map_or(true, |s| s["finished"].as_bool().unwrap_or(false));
+            if !finished {
+                let st = self
+                    .rc
+                    .call("core/stats", json!({ "group": format!("job/{job}") }))
+                    .unwrap_or_default();
+                let total = st["totalBytes"].as_u64().filter(|n| *n > 0);
+                running.push(DownloadProgress {
+                    account: self.downloads[i].account.clone(),
+                    path: self.downloads[i].path.clone(),
+                    done: st["bytes"].as_u64().unwrap_or(0),
+                    total,
+                });
+                i += 1;
+                continue;
+            }
+            let d = self.downloads.remove(i);
+            let result = match status {
+                Ok(s) if s["success"].as_bool().unwrap_or(false) => Ok(()),
+                Ok(s) => Err(s["error"].as_str().unwrap_or("unknown error").to_string()),
+                Err(e) => Err(format!("{e:#}")),
+            };
+            self.download_done(d, result);
+        }
+        self.emit.send(Event::Downloads(running));
+    }
+
+    /// The end of a download: the file gets its name and loses its rule, or
+    /// the partial file goes and the placeholder stays.
+    fn download_done(&mut self, d: Download, result: Result<(), String>) {
+        let Some(a) = self.settings.account(&d.account).cloned() else {
+            return;
+        };
+        let file = OnDemand::file(&a.id);
+        let finished = result.and_then(|()| {
+            ondemand::finish_download(&a.local_dir, &d.path).map_err(|e| e.to_string())?;
+            // The rule goes: the next sync finds the file on both sides, the
+            // same, and copies nothing.
+            let mut state = OnDemand::load(&file).map_err(|e| format!("{e:#}"))?;
+            // `forget` removes the ID too: an old ID must never make the
+            // next refresh take the missing placeholder as a delete.
+            state.forget(&d.path);
+            state.save(&file).map_err(|e| format!("{e:#}"))
+        });
+        match finished {
+            Ok(()) => {
+                self.log(
+                    Some(&a.id),
+                    tf("\"{file}\" is now on this computer.", &[("file", &d.path)]),
+                );
+                if let Some(lines) = self.listing_lines(&a, &d)
+                    && let Some(r) = self.runtimes.get_mut(&a.id)
+                {
+                    r.downloaded.push(lines);
+                }
+                if d.open {
+                    self.emit.send(Event::PlaceholderOpened {
+                        account: a.id.clone(),
+                        path: a.local_dir.join(&d.path),
+                    });
+                }
+            }
+            Err(e) => {
+                ondemand::remove_partial(&a.local_dir, &d.path);
+                let _ = ondemand::make_placeholder(&a.local_dir, &d.path);
+                self.error(
+                    Some(&a.id),
+                    tf(
+                        "Cannot download {file}: {error}",
+                        &[("file", &d.path), ("error", &e)],
+                    ),
+                );
+            }
+        }
+    }
+
+    /// Opens the placeholder `file` (`Command::OpenPlaceholder`). A file
+    /// starts to download in the background and returns None:
+    /// `download_done` opens it. A folder opens at once: it returns the
+    /// account and the local folder.
+    /// The account of a file that the user selected in the file manager,
+    /// and the path of the file in the account.
+    fn account_of_file(&self, file: &Path) -> Result<(Account, String)> {
+        let (a, rel) = self
+            .settings
+            .accounts
+            .iter()
+            .find_map(|a| ondemand::relative(&a.local_dir, file).map(|rel| (a.clone(), rel)))
+            .with_context(|| t("this file is not in the folder of an account"))?;
+        check_local_dir(
+            &a.local_dir,
+            &home(),
+            &self.settings.other_account_dirs(&a.id),
+        )?;
+        Ok((a, rel))
+    }
+
+    fn free_up_files(&mut self, files: &[PathBuf]) {
+        let mut due: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        for file in files {
+            let (a, rel) = match self.account_of_file(file) {
+                Ok(found) => found,
+                Err(e) => {
+                    self.error(None, format!("{}: {e:#}", file.display()));
+                    continue;
+                }
+            };
+            if ondemand::local_kind(&a.local_dir, &rel) == Local::Placeholder {
+                continue; // Its space is free already.
+            }
+            let kind = ondemand::local_kind(&a.local_dir, &rel);
+            let allowed = a.is_online_only(&rel)
+                || (a.root_on_demand && !rel.contains('/') && kind == Local::File);
+            if allowed
+                && let Some(account) = self.settings.account_mut(&a.id)
+                && account.free_up(&rel)
+            {
+                due.insert(a.id.clone());
+            } else if !allowed {
+                self.log(
+                    Some(&a.id),
+                    tf(
+                        "\"{file}\" stays on this computer, because its folder does not have files on demand. Set the folder to On demand first.",
+                        &[("file", &rel)],
+                    ),
+                );
+            }
+        }
+        if !due.is_empty() {
+            self.save();
+            for id in due {
+                self.mark_due(&id);
+            }
+        }
+    }
+
+    fn download_files(&mut self, files: &[PathBuf]) {
+        for file in files {
+            let result = self.account_of_file(file).and_then(|(a, rel)| {
+                let Some(target) = rel
+                    .strip_suffix(ondemand::SUFFIX)
+                    .filter(|_| ondemand::local_kind(&a.local_dir, &rel) == Local::Placeholder)
+                else {
+                    return Ok(()); // A real file is here already.
+                };
+                let state = OnDemand::load(&OnDemand::file(&a.id))
+                    .with_context(|| t("cannot read the list of the files that are only online"))?;
+                match state.placeholder(target) {
+                    Some(Placeholder::File(online)) => self.start_download(&a, &online, false),
+                    Some(Placeholder::Folder(_)) => {
+                        self.log(
+                            Some(&a.id),
+                            tf(
+                                "\"{folder}\" is a folder. To download all its files, set it to On in DriveCraft.",
+                                &[("folder", target)],
+                            ),
+                        );
+                        Ok(())
+                    }
+                    None => bail!(t("this is not a placeholder of DriveCraft")),
+                }
+            });
+            if let Err(e) = result {
+                self.error(None, format!("{}: {e:#}", file.display()));
+            }
+        }
+    }
+
+    fn open_placeholder(&mut self, file: &Path) -> Result<Option<(String, PathBuf)>> {
+        let (id, rel) = self
+            .settings
+            .accounts
+            .iter()
+            .find_map(|a| ondemand::relative(&a.local_dir, file).map(|rel| (a.id.clone(), rel)))
+            .with_context(|| t("this file is not in the folder of an account"))?;
+        let a = self
+            .settings
+            .account(&id)
+            .cloned()
+            .with_context(|| t("the account does not exist any more"))?;
+        check_local_dir(
+            &a.local_dir,
+            &home(),
+            &self.settings.other_account_dirs(&id),
+        )?;
+        let target = rel
+            .strip_suffix(ondemand::SUFFIX)
+            .filter(|_| ondemand::local_kind(&a.local_dir, &rel) == Local::Placeholder)
+            .with_context(|| t("this is not a placeholder of DriveCraft"))?;
+        let state_file = OnDemand::file(&id);
+        let mut state = OnDemand::load(&state_file)
+            .with_context(|| t("cannot read the list of the files that are only online"))?;
+        match state.placeholder(target) {
+            Some(Placeholder::File(online)) => {
+                self.start_download(&a, &online, true)?;
+                Ok(None)
+            }
+            Some(Placeholder::Folder(online)) => {
+                let listed = self.list_entries(&a, &online)?;
+                ondemand::make_folder(&a.local_dir, &online)?;
+                state.closed_folders.remove(&online);
+                state.open_folders.insert(online.clone());
+                let plan = ondemand::plan_folder(
+                    &state,
+                    &online,
+                    &listed,
+                    |p| ondemand::local_kind(&a.local_dir, p),
+                    |_| false,
+                );
+                for change in plan {
+                    state.apply(&a.local_dir, &change)?;
+                }
+                // The rules change before the placeholder goes: a crash
+                // between the two leaves the placeholder of an open folder,
+                // which the next sync removes as unknown.
+                ondemand::remove_placeholder(&a.local_dir, &online)?;
+                state.record_ids(&a.local_dir, &a.ondemand_roots());
+                state.save(&state_file)?;
+                Ok(Some((id, a.local_dir.join(&online))))
+            }
+            None => bail!(t(
+                "DriveCraft does not know this placeholder. The next sync updates the placeholders."
+            )),
+        }
+    }
+
+    /// True when the local file `path` with `local` is the same as the
+    /// online file: the same size, and the same hash when the provider has
+    /// one, else the same modification time. An error tells why DriveCraft
+    /// cannot compare them. A file that is not online is not the same.
+    fn same_online(&self, a: &Account, path: &str, local: ondemand::Stamp) -> Result<bool> {
+        let info = self
+            .rc
+            .call("operations/fsinfo", json!({ "fs": a.remote_fs() }))?;
+        let stat = self.rc.call(
+            "operations/stat",
+            json!({ "fs": a.remote_fs(), "remote": path, "opt": { "showHash": true } }),
+        )?;
+        let item = &stat["item"];
+        if item.is_null() || item["IsDir"].as_bool() == Some(true) {
+            return Ok(false);
+        }
+        if item["Size"].as_u64() != Some(local.len) {
+            return Ok(false);
+        }
+        let online_hash = info["Hashes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find_map(|h| {
+                let kind = h.as_str()?;
+                let value = item["Hashes"][kind].as_str().filter(|v| !v.is_empty())?;
+                Some((kind.to_string(), value.to_string()))
+            });
+        if let Some((kind, online)) = online_hash {
+            let here = self.rc.call(
+                "operations/hashsumfile",
+                json!({ "fs": a.local_dir, "remote": path, "hashType": kind }),
+            )?;
+            let here = here["hash"].as_str().unwrap_or_default();
+            return Ok(!here.is_empty() && here.eq_ignore_ascii_case(&online));
+        }
+        // Without a hash: the file lists of the last sync, which just ended
+        // with success. bisync made the two copies the same, or compared
+        // them byte by byte ("check --download"), so a file that has its
+        // listed size and time on both sides is the same on both sides.
+        if let Some(same) = self.same_as_last_sync(a, path, local, item) {
+            return Ok(same);
+        }
+        // Else the modification time, when the provider keeps it. rclone
+        // gives `ModTimeNotSupported` (100 years) as the precision of a
+        // provider without times.
+        let precision_ns = info["Precision"].as_u64().unwrap_or(u64::MAX);
+        if precision_ns >= 24 * 60 * 60 * 1_000_000_000 {
+            bail!(t(
+                "the provider has no hash and no modification time for this file, so DriveCraft cannot compare it"
+            ));
+        }
+        let online: jiff::Timestamp = item["ModTime"]
+            .as_str()
+            .unwrap_or_default()
+            .parse()
+            .with_context(|| t("the provider gave no modification time"))?;
+        let Some(here) = local
+            .modified
+            .and_then(|m| jiff::Timestamp::try_from(m).ok())
+        else {
+            return Ok(false);
+        };
+        let difference = online.as_nanosecond().abs_diff(here.as_nanosecond());
+        Ok(difference <= u128::from(precision_ns.max(1_000_000_000)))
+    }
+
+    /// True when the local file (`local`) and the online file (`online`, an
+    /// `operations/stat` item) have the size and the modification time of
+    /// their lines in the bisync file lists. None when a list has no line
+    /// for the file, or when a bisync runs.
+    fn same_as_last_sync(
+        &self,
+        a: &Account,
+        path: &str,
+        local: ondemand::Stamp,
+        online: &Value,
+    ) -> Option<bool> {
+        let dir = Settings::bisync_dir();
+        let session = session_name(&a.local_dir, &a.remote_fs());
+        if crate::listings::locked(&dir, &session) {
+            return None;
+        }
+        let file = |side: &str| dir.join(format!("{session}.{side}.lst"));
+        let listed_here = crate::listings::entry(&file("path1"), path)?;
+        let listed_online = crate::listings::entry(&file("path2"), path)?;
+        let close = |a: jiff::Timestamp, b: jiff::Timestamp| {
+            a.as_nanosecond().abs_diff(b.as_nanosecond()) <= 1_000
+        };
+        let here = local
+            .modified
+            .and_then(|m| jiff::Timestamp::try_from(m).ok());
+        let online_time = online["ModTime"]
+            .as_str()
+            .and_then(|t| t.parse::<jiff::Timestamp>().ok());
+        Some(
+            listed_here.0 == local.len
+                && here.is_some_and(|t| close(t, listed_here.1))
+                && online["Size"].as_u64() == Some(listed_online.0)
+                && online_time.is_some_and(|t| close(t, listed_online.1)),
+        )
+    }
+
+    /// "Free up space" (`Account::pending_free`): after a successful sync,
+    /// each file that is the same as online becomes a placeholder. The rule
+    /// of each file is saved before its local copy goes. A file that changed
+    /// after the comparison stays. A sync with freed files is a resync: bisync
+    /// sees them as deleted on both sides, and stops when there are many
+    /// (`--max-delete`); the resync right after the sync deletes nothing.
+    fn free_up(&mut self, id: &str) {
+        let Some(a) = self.settings.account(id).cloned() else {
+            return;
+        };
+        if a.pending_free.is_empty() {
+            return;
+        }
+        if let Some(account) = self.settings.account_mut(id) {
+            account.pending_free.clear();
+        }
+        self.save();
+        let file = OnDemand::file(id);
+        let failed = |e: &dyn std::fmt::Display| {
+            tf(
+                "Cannot free up space: {error}",
+                &[("error", &e.to_string())],
+            )
+        };
+        let mut state = match OnDemand::load(&file) {
+            Ok(state) => state,
+            Err(e) => {
+                self.error(Some(id), failed(&format!("{e:#}")));
+                return;
+            }
+        };
+        let mut candidates = Vec::new();
+        let mut kept = 0;
+        let files: Vec<String> = a
+            .pending_free
+            .iter()
+            .filter(|path| {
+                // A top-level path outside the Online only folders counts
+                // only as a file in the root: a folder there has its state.
+                a.is_online_only(path)
+                    || (a.root_on_demand
+                        && !path.contains('/')
+                        && ondemand::local_kind(&a.local_dir, path) == Local::File)
+            })
+            .flat_map(|path| ondemand::local_files_under(&a.local_dir, path))
+            .collect();
+        for (done, local) in files.iter().enumerate() {
+            // The comparison reads each file (a hash), so it can take long.
+            self.emit.send(Event::SyncProgress {
+                account: id.to_string(),
+                text: tnf(
+                    files.len(),
+                    "Freeing up space: {done} of {n} file",
+                    "Freeing up space: {done} of {n} files",
+                    &[("done", &crate::i18n::integer(done as u64))],
+                ),
+                fraction: Some(done as f32 / files.len() as f32),
+                current: Vec::new(),
+            });
+            let Some(stamp) = ondemand::stamp(&a.local_dir, local) else {
+                continue;
+            };
+            match self.same_online(&a, local, stamp) {
+                Ok(true) => candidates.push((local.clone(), stamp)),
+                Ok(false) => kept += 1,
+                Err(e) => {
+                    kept += 1;
+                    self.log(
+                        Some(id),
+                        tf(
+                            "\"{file}\" stays on this computer, because DriveCraft cannot compare it with the online file: {error}",
+                            &[("file", local), ("error", &format!("{e:#}"))],
+                        ),
+                    );
+                }
+            }
+        }
+        // The rules first: a crash after a delete must not leave a local
+        // delete that the next sync copies online.
+        for (path, _) in &candidates {
+            state.online_files.insert(path.clone());
+        }
+        if let Err(e) = state.save(&file) {
+            self.error(Some(id), failed(&format!("{e:#}")));
+            return;
+        }
+        let mut freed = 0;
+        for (path, stamp) in candidates {
+            match ondemand::free_file(&a.local_dir, &path, stamp) {
+                Ok(true) => freed += 1,
+                result => {
+                    // The file is still here: its rule goes, so it syncs.
+                    if ondemand::stamp(&a.local_dir, &path).is_some() {
+                        state.online_files.remove(&path);
+                        kept += 1;
+                    }
+                    if let Err(e) = result {
+                        self.error(
+                            Some(id),
+                            tf(
+                                "Cannot free the space of {file}: {error}",
+                                &[("file", &path), ("error", &e.to_string())],
+                            ),
+                        );
+                    }
+                }
+            }
+        }
+        if let Err(e) = state.save(&file) {
+            self.error(Some(id), failed(&format!("{e:#}")));
+        }
+        if freed > 0 {
+            if let Some(account) = self.settings.account_mut(id) {
+                account.needs_resync = true;
+            }
+            self.save();
+            self.log(
+                Some(id),
+                tn(
+                    freed,
+                    "The space of {n} file is free. The file is only online now.",
+                    "The space of {n} files is free. The files are only online now.",
+                ),
+            );
+        }
+        if kept > 0 {
+            self.log(
+                Some(id),
+                tn(
+                    kept,
+                    "{n} file stays on this computer, because it is not the same as the online file.",
+                    "{n} files stay on this computer, because they are not the same as the online files.",
+                ),
+            );
+        }
+    }
+
+    /// Removes the placeholders of an Online only folder that is now on:
+    /// the next sync downloads its files.
+    /// True when the remote of `a` has hashes, or when DriveCraft cannot
+    /// tell (`operations/fsinfo` fails).
+    fn remote_has_hashes(&self, a: &Account) -> bool {
+        self.rc
+            .call("operations/fsinfo", json!({ "fs": a.remote_fs() }))
+            .map_or(true, |v| {
+                v["Hashes"].as_array().is_none_or(|h| !h.is_empty())
+            })
+    }
+
+    /// The name, size, and modification time (RFC 3339) of the file `path`
+    /// in `fs`, as rclone sees them.
+    fn stat_file(&self, fs: &str, path: &str) -> Option<(String, u64, String)> {
+        let v = self
+            .rc
+            .call(
+                "operations/stat",
+                json!({ "fs": fs, "remote": path, "opt": { "filesOnly": true } }),
+            )
+            .ok()?;
+        let item = &v["item"];
+        Some((
+            item["Path"].as_str()?.to_string(),
+            item["Size"].as_u64()?,
+            item["ModTime"].as_str()?.to_string(),
+        ))
+    }
+
+    /// The lines of the bisync file lists (path1, path2) for a placeholder
+    /// that just downloaded, on a remote without hashes. Without them, bisync
+    /// finds the file new on both sides, and without a common hash it
+    /// downloads the file again to compare it ("check --download").
+    ///
+    /// The lines show the two files as they are at the end of the download,
+    /// so a later change on either side differs from them and syncs. None
+    /// (bisync then compares the file as before) when: the remote has hashes
+    /// (`before` is None), the online file changed during the download, the
+    /// sizes differ, the name has two Unicode forms (a name in the lists that
+    /// does not match the name on the disk would count as a delete), or
+    /// `listing_line` does not accept the name.
+    fn listing_lines(&self, a: &Account, d: &Download) -> Option<(String, String)> {
+        let before = d.before.as_ref()?;
+        if nfc(&d.path) != settings::nfd(&d.path) {
+            return None;
+        }
+        let online = self.stat_file(&a.remote_fs(), &d.path)?;
+        let local = self.stat_file(&a.local_dir.to_string_lossy(), &d.path)?;
+        if (online.1, &online.2) != (before.0, &before.1) || local.1 != online.1 {
+            return None;
+        }
+        let line = |(name, size, time): (String, u64, String)| {
+            crate::listings::listing_line(size, time.parse().ok()?, &name)
+        };
+        Some((line(local)?, line(online)?))
+    }
+
+    /// Adds the lines of `listing_lines` to the file lists of bisync, just
+    /// before a normal sync, when no bisync runs. An error skips them:
+    /// bisync then compares the files as before. A line on one side only
+    /// makes bisync copy the file again; it never deletes.
+    fn add_downloads_to_listings(&mut self, a: &Account, lines: &[(String, String)]) {
+        let dir = Settings::bisync_dir();
+        let session = session_name(&a.local_dir, &a.remote_fs());
+        if crate::listings::locked(&dir, &session) {
+            return;
+        }
+        let file = |side: &str| dir.join(format!("{session}.{side}.lst"));
+        let (lines1, lines2): (Vec<String>, Vec<String>) = lines.iter().cloned().unzip();
+        let result = crate::listings::add_lines(&file("path2"), &lines2)
+            .and_then(|_| crate::listings::add_lines(&file("path1"), &lines1));
+        if let Err(e) = result {
+            eprintln!("DriveCraft: cannot add downloaded files to the bisync lists: {e}");
+        }
+    }
+
+    /// Removes the placeholders of the files in the root of an account, and
+    /// their state: the files in the root sync again, and the next sync
+    /// downloads them. Only placeholders that DriveCraft knows go.
+    fn remove_root_placeholders(&mut self, id: &str) {
+        let Some(a) = self.settings.account(id).cloned() else {
+            return;
+        };
+        let file = OnDemand::file(id);
+        let result = OnDemand::load(&file).and_then(|mut state| {
+            let root_files: Vec<String> = state
+                .online_files
+                .iter()
+                .filter(|p| !p.contains('/'))
+                .cloned()
+                .collect();
+            for path in &root_files {
+                state.online_files.remove(path);
+                state.ids.remove(path);
+            }
+            state.save(&file)?;
+            for path in &root_files {
+                ondemand::remove_placeholder(&a.local_dir, path)?;
+            }
+            Ok(())
+        });
+        if let Err(e) = result {
+            self.error(
+                Some(id),
+                tf(
+                    "Cannot remove the placeholders of {folder}: {error}",
+                    &[("folder", "/"), ("error", &format!("{e:#}"))],
+                ),
+            );
+        }
+    }
+
+    fn remove_placeholders(&mut self, id: &str, folder: &str) {
+        let Some(a) = self.settings.account(id).cloned() else {
+            return;
+        };
+        let file = OnDemand::file(id);
+        let result = OnDemand::load(&file).and_then(|mut state| {
+            state.forget(folder);
+            state.save(&file)?;
+            ondemand::remove_placeholders_under(&a.local_dir, folder)?;
+            Ok(())
+        });
+        if let Err(e) = result {
+            self.error(
+                Some(id),
+                tf(
+                    "Cannot remove the placeholders of {folder}: {error}",
+                    &[("folder", folder), ("error", &format!("{e:#}"))],
+                ),
+            );
+        }
+    }
+
     // ----- sync -----
 
     fn mark_due(&mut self, id: &str) {
@@ -2948,6 +4612,9 @@ impl Engine {
     fn tick(&mut self) {
         self.check_rclone();
         self.check_update();
+        if !self.downloads.is_empty() {
+            self.poll_downloads();
+        }
         if self.sync.is_some() {
             self.poll_job();
             return;
@@ -2976,16 +4643,8 @@ impl Engine {
             }
         }
         let interval = Duration::from_secs(self.settings.sync_interval_minutes.max(1) * 60);
-        // One sync at a time: the first account that is due starts.
-        let due = self.settings.accounts.iter().find(|a| {
-            let Some(r) = self.runtimes.get(&a.id) else {
-                return false;
-            };
-            !a.awaiting_selection
-                && !a.needs_sign_in
-                && !self.signs_in_again(&a.id)
-                && (r.last_sync.is_none_or(|t| t.elapsed() >= interval)
-                    || (a.has_pending() && r.last_ok))
+        let due = next_due(&self.settings.accounts, &self.runtimes, interval, |id| {
+            self.signs_in_again(id)
         });
         if let Some(id) = due.map(|a| a.id.clone()) {
             self.start_sync(&id);
@@ -3037,17 +4696,27 @@ impl Engine {
         // Before a switch change, sync once with the old selection, so that no
         // local change is lost. Without a previous sync (needs_resync) this is
         // only needed when a folder gets removed from this computer.
-        let phase = if a.has_pending() && (!a.needs_resync || !a.pending_unpin.is_empty()) {
+        // "Free up space" also waits for a sync before: it uploads the local
+        // changes, so that the files are the same as online.
+        let free = !a.pending_free.is_empty();
+        let phase = if (a.has_pending() || free) && (!a.needs_resync || !a.pending_unpin.is_empty())
+        {
             Phase::Pre
         } else {
             if a.has_pending() {
                 self.apply_pending(id);
+            }
+            if free {
+                self.free_up(id);
             }
             Phase::Main {
                 resync: self.settings.account(id).is_some_and(|a| a.needs_resync),
             }
         };
         self.sync = Some(RunningSync::new(id));
+        if let Some(r) = self.runtimes.get_mut(id) {
+            r.requested = false;
+        }
         if let Err(e) = self.start_bisync(phase) {
             self.sync = None;
             if let Some(r) = self.runtimes.get_mut(id) {
@@ -3096,9 +4765,12 @@ impl Engine {
                 )
             })?;
         }
+        // The placeholders change before the sync, and their rules go in
+        // `_filter`: bisync does not compare them with the last resync.
+        let ondemand_rules = self.refresh_placeholders(&a)?.exclude_rules();
         let rules = a.filter_rules(self.settings.download_blocked_files);
         let filters = Settings::filters_file(&id);
-        fs::write(&filters, &rules)?;
+        craft_atomic::atomic_write(&filters, rules.as_bytes())?;
         // Bisync stops when the filter rules differ from the rules of the
         // last resync, for example after a DriveCraft update. Then this sync
         // must be a resync. A resync never deletes. This check comes after
@@ -3140,6 +4812,14 @@ impl Engine {
         } else {
             resync
         };
+        let downloaded = self
+            .runtimes
+            .get_mut(&id)
+            .map(|r| std::mem::take(&mut r.downloaded))
+            .unwrap_or_default();
+        if !resync && !downloaded.is_empty() {
+            self.add_downloads_to_listings(&a, &downloaded);
+        }
         let files_before = take_files(&a);
         let mut params = json!({
             "path1": a.local_dir,
@@ -3173,6 +4853,12 @@ impl Engine {
             params["conflictResolve"] = json!(if computer_wins { "none" } else { "newer" });
             params["conflictLoser"] = json!("num");
             params["_config"] = json!({ "SuffixKeepExtension": true });
+        }
+        if !a.online_only.is_empty() || a.root_on_demand {
+            // Through the rc API, these rules come before the rules of the
+            // filter file (tested with v1.76.0), so `+ /folder/**` does not
+            // include the files that are only online.
+            params["_filter"] = json!({ "ExcludeRule": ondemand_rules });
         }
         if a.provider == "sftp" && self.on_storage_box(&a.id) {
             // A Storage Box accepts 10 connections. rclone opens one for each
@@ -3364,7 +5050,10 @@ impl Engine {
                 if let Some(a) = self.settings.account_mut(&id) {
                     a.needs_resync = false;
                 }
-                self.apply_pending(&id);
+                if self.settings.account(&id).is_some_and(Account::has_pending) {
+                    self.apply_pending(&id);
+                }
+                self.free_up(&id);
                 self.check_local_folders(&id);
                 let resync = self.settings.account(&id).is_some_and(|a| a.needs_resync);
                 if let Err(e) = self.start_bisync(Phase::Main { resync }) {
@@ -3543,7 +5232,8 @@ impl Engine {
             .into_iter()
             .filter(|c| sync.live_paths.insert(nfc(&c.path)))
             .collect();
-        mark_conflicts(&mut changes, &mut sync.conflicts);
+        mark_conflicts(&mut changes, &mut sync.conflicts, true);
+        settings_changed |= account.add_conflicts(sync.conflicts.values());
         sync.changed_count += changes.len();
         for m in messages {
             self.log(Some(&id), m);
@@ -3621,7 +5311,8 @@ impl Engine {
             matches!(c.kind, ChangeKind::DeletedHere | ChangeKind::DeletedOnline)
                 || !sync.live_paths.contains(&nfc(&c.path))
         });
-        mark_conflicts(&mut changes, &mut sync.conflicts);
+        mark_conflicts(&mut changes, &mut sync.conflicts, false);
+        let found: Vec<Conflict> = sync.conflicts.values().cloned().collect();
         sync.changed_count += changes.len();
         let saved = after.save(&Settings::snapshot_file(&id));
         runtime.last_files = Some(after);
@@ -3633,6 +5324,13 @@ impl Engine {
                     &[("error", &format!("{e:#}"))],
                 ),
             );
+        }
+        if self
+            .settings
+            .account_mut(&id)
+            .is_some_and(|a| a.add_conflicts(&found))
+        {
+            self.save();
         }
         if !changes.is_empty() {
             self.emit.send(Event::FilesChanged {
@@ -3712,10 +5410,15 @@ impl Engine {
     /// and sends them to the UI when the list changes. Each new folder gets
     /// one log entry.
     fn check_local_folders(&mut self, id: &str) {
+        // bisync renames the versions of a conflict while it runs.
+        let syncing = self.sync.as_ref().is_some_and(|s| s.account == id);
         let Some(a) = self.settings.account_mut(id) else {
             return;
         };
-        let pruned = a.prune_local_only();
+        let mut pruned = a.prune_local_only();
+        if !syncing {
+            pruned |= a.prune_conflicts();
+        }
         let found = a.new_local_folders();
         if pruned {
             self.save();
@@ -3829,6 +5532,18 @@ fn home() -> PathBuf {
     dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"))
 }
 
+/// A placeholder download that runs now (`Event::Downloads`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DownloadProgress {
+    pub account: String,
+    /// The path of the file in the account.
+    pub path: String,
+    /// The bytes that are on this computer now.
+    pub done: u64,
+    /// The size of the file, when rclone knows it.
+    pub total: Option<u64>,
+}
+
 /// A file that is transferring now.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Transfer {
@@ -3921,6 +5636,12 @@ fn live_transfers(v: &Value, remote_fs: &str, seen: &mut HashSet<String>) -> Liv
         // for a file that a different client uploaded without one). It
         // copies nothing.
         if t["dstFs"].as_str().is_none_or(str::is_empty) {
+            continue;
+        }
+        // A move on one side, for example the conflict name that bisync
+        // gives a version (tested with v1.76.0). rclone names the old path.
+        // It copies nothing between the two sides.
+        if same_fs(t["srcFs"].as_str(), t["dstFs"].as_str().unwrap_or_default()) {
             continue;
         }
         let kind = if same_fs(t["srcFs"].as_str(), remote_fs) {
@@ -4246,6 +5967,57 @@ fn progress(st: &Value, remote_fs: &str) -> (String, Option<f32>, Vec<Transfer>)
 mod tests {
     use super::*;
 
+    /// The runtime of an account that synced `ago` before now.
+    fn synced(ago: Duration) -> Runtime {
+        Runtime {
+            last_files: None,
+            last_sync: Instant::now().checked_sub(ago),
+            last_ok: true,
+            new_folders: None,
+            lock_released: false,
+            job_lost: false,
+            requested: false,
+            downloaded: Vec::new(),
+        }
+    }
+
+    /// Issue #31: "Sync now" on one account syncs that account first, and
+    /// not the other accounts.
+    #[test]
+    fn a_sync_of_one_account_starts_before_the_other_accounts() {
+        let interval = Duration::from_secs(600);
+        let account = |id: &str| Account {
+            id: id.into(),
+            ..Account::default()
+        };
+        let accounts = vec![account("a"), account("b"), account("c")];
+        let mut runtimes: HashMap<String, Runtime> = ["a", "b", "c"]
+            .iter()
+            .map(|id| (id.to_string(), synced(Duration::from_secs(60))))
+            .collect();
+        let next = |runtimes: &HashMap<String, Runtime>, again: &str| {
+            next_due(&accounts, runtimes, interval, |id| id == again).map(|a| a.id.clone())
+        };
+        assert_eq!(next(&runtimes, ""), None);
+
+        // "a" is due at the interval, but the user wants "c" now.
+        runtimes.get_mut("a").unwrap().last_sync = None;
+        let c = runtimes.get_mut("c").unwrap();
+        c.last_sync = None;
+        c.requested = true;
+        assert_eq!(next(&runtimes, "").as_deref(), Some("c"));
+
+        // An account that signs in again waits; the others go on.
+        assert_eq!(next(&runtimes, "c").as_deref(), Some("a"));
+
+        // Only "c" is due: "b" does not sync.
+        runtimes.get_mut("a").unwrap().last_sync = Some(Instant::now());
+        runtimes.get_mut("c").unwrap().requested = false;
+        assert_eq!(next(&runtimes, "").as_deref(), Some("c"));
+        runtimes.get_mut("c").unwrap().last_sync = Some(Instant::now());
+        assert_eq!(next(&runtimes, ""), None);
+    }
+
     #[test]
     fn only_a_new_onedrive_sign_in_continues_after_a_config_error() {
         assert!(may_find_drive_after_error("onedrive", false, false));
@@ -4506,7 +6278,15 @@ mod tests {
               "what": "transferring" },
             { "name": "Readme.md", "error": "", "checked": false, "group": "job/6",
               "started_at": "2026-11-18T23:08:46Z", "srcFs": "onedrive:", "dstFs": "",
-              "what": "transferring" }
+              "what": "transferring" },
+            // The conflict names of bisync: a move on one side, with the
+            // old name (tested with v1.76.0).
+            { "name": "plan.docx", "error": "", "checked": false, "group": "job/6",
+              "started_at": "2026-11-18T23:08:47Z", "srcFs": "/Users/demo/DriveCraft/OneDrive",
+              "dstFs": "/Users/demo/DriveCraft/OneDrive", "what": "transferring" },
+            { "name": "budget.xlsx", "error": "", "checked": false, "group": "job/6",
+              "started_at": "2026-11-18T23:08:48Z", "srcFs": "onedrive:",
+              "dstFs": "onedrive:", "what": "transferring" }
         ]});
         let mut seen = HashSet::new();
         let live = live_transfers(&v, "onedrive:", &mut seen);

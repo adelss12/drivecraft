@@ -168,6 +168,50 @@ case "$target" in
     <key>CFBundleDevelopmentRegion</key><string>en</string>
     <key>CFBundleLocalizations</key>
     <array>$localizations</array>
+    <!-- The placeholders of files on demand (ondemand.rs). A double-click
+         sends the "open documents" event to DriveCraft (open_documents.rs). -->
+    <key>UTExportedTypeDeclarations</key>
+    <array><dict>
+        <key>UTTypeIdentifier</key><string>io.github.fballiano.drivecraft.placeholder</string>
+        <key>UTTypeDescription</key><string>DriveCraft placeholder</string>
+        <!-- public.data only: macOS maps an extension only to a type that
+             conforms to public.data. "Keep Only Online" accepts the groups of
+             real files (public.content, ...), so it skips placeholders. -->
+        <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+        <key>UTTypeTagSpecification</key>
+        <dict><key>public.filename-extension</key><array><string>drivecraft</string></array></dict>
+    </dict></array>
+    <key>CFBundleDocumentTypes</key>
+    <array><dict>
+        <key>CFBundleTypeName</key><string>DriveCraft placeholder</string>
+        <key>CFBundleTypeRole</key><string>Viewer</string>
+        <key>LSHandlerRank</key><string>Owner</string>
+        <!-- macOS draws the icon of a placeholder: the app icon (a cloud) on a page. -->
+        <key>CFBundleTypeIconSystemGenerated</key><integer>1</integer>
+        <key>LSItemContentTypes</key><array><string>io.github.fballiano.drivecraft.placeholder</string></array>
+    </dict></array>
+    <!-- The right-click items of Finder (open_documents.rs): menu items
+         only. macOS runs DriveCraft when the user clicks one; no process
+         runs in the background. -->
+    <key>NSServices</key>
+    <array>
+        <dict>
+            <!-- Finder has no group for an app: the prefix names the app and
+                 keeps the two items next to each other. -->
+            <key>NSMenuItem</key><dict><key>default</key><string>DriveCraft: Keep Only Online</string></dict>
+            <key>NSMessage</key><string>freeUp</string>
+            <key>NSPortName</key><string>DriveCraft</string>
+            <key>NSRequiredContext</key><dict/>
+            <key>NSSendFileTypes</key><array><string>public.content</string><string>public.archive</string><string>public.executable</string><string>public.folder</string></array>
+        </dict>
+        <dict>
+            <key>NSMenuItem</key><dict><key>default</key><string>DriveCraft: Download</string></dict>
+            <key>NSMessage</key><string>download</string>
+            <key>NSPortName</key><string>DriveCraft</string>
+            <key>NSRequiredContext</key><dict/>
+            <key>NSSendFileTypes</key><array><string>io.github.fballiano.drivecraft.placeholder</string></array>
+        </dict>
+    </array>
 </dict>
 </plist>
 EOF
@@ -204,9 +248,11 @@ EOF
     copy_licenses "$dir/licenses"
     # The desktop file, the AppStream metadata, and the icons, in the
     # layout of /usr/share. The AUR package and the Flatpak use them.
-    mkdir -p "$dir/share/applications" "$dir/share/metainfo"
+    mkdir -p "$dir/share/applications" "$dir/share/metainfo" "$dir/share/mime/packages"
     cp packaging/linux/io.github.fballiano.drivecraft.desktop "$dir/share/applications/"
     cp packaging/linux/io.github.fballiano.drivecraft.metainfo.xml "$dir/share/metainfo/"
+    # The file type of the placeholders (ondemand.rs).
+    cp packaging/linux/io.github.fballiano.drivecraft.xml "$dir/share/mime/packages/"
     cp -R packaging/linux/icons "$dir/share/icons"
     tar -C "$stage" -czf "dist/$package.tar.gz" DriveCraft
     appimage "$dir"

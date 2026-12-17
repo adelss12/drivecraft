@@ -13,7 +13,8 @@ base64 = "0.23"
 dirs = "7"
 toml = "1"
 unicode-normalization = "0.1.26"
-ureq = { version = "3", features = ["json"] }
+# The certificates of the system (rclone.rs, tls), as rclone uses them.
+ureq = { version = "3", features = ["json", "platform-verifier"] }
 md-5 = "0.11"
 # The password of the local rclone API (rclone.rs, random_token).
 getrandom = "0.4"
@@ -25,11 +26,14 @@ jiff = "1"
 # language, and language names (i18n.rs). The Craft apps use the same crate.
 # Its CLDR data fits ICU4X 2.3, so it keeps the icu_* crates at 2.3 (`~2.3`),
 # also for url and idna in Cargo.lock.
-craft-i18n = { git = "https://github.com/storytold/craft-libs", rev = "dd491ec0b6bf60624dbf208c119d5818abb4a215" }
+craft-i18n.workspace = true
+# Crash-safe file writes: the settings, the filter rules (settings.rs,
+# engine.rs) and the GPU record (app, gpu.rs).
+craft-atomic.workspace = true
 
 # The SSH key of this computer for an SFTP account (sftp.rs): an ed25519 key
 # pair, and the fingerprint of the host key of the server.
-ssh-key = { version = "0.6.7", features = ["ed25519", "getrandom"] }
+ssh-key = { version = "0.7", features = ["ed25519", "getrandom"] }
 # The name of this computer in the comment of the SSH key (sftp.rs).
 gethostname = "1"
 # The removal of a folder without files at a fast switch-off
@@ -41,4 +45,7 @@ cap-std = "4"
 cap-primitives = "4"
 
 [target.'cfg(windows)'.dependencies]
-windows-registry = "0.100"
+windows-registry = "0.101"
+# The file ID of a placeholder (ondemand.rs, file_id): a rename keeps it, so
+# DriveCraft can rename the file online.
+winapi-util = "0.1.11"
