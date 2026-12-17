@@ -50,12 +50,9 @@ static CATALOGS: &Embedded = &[
 
 /// Catalogs that the app does not offer yet. The tests check them, but the
 /// language list does not show them, and the system language never selects
-/// them.
-///
-/// Arabic waits for bidi support in egui: egui 0.37 joins the letters, but
-/// puts the words of a right-to-left text in the wrong order. Then add an
-/// Arabic font (the Craft apps use Noto Sans Arabic) and remove "ar" here.
-const NOT_OFFERED: &[&str] = &["ar"];
+/// them. A right-to-left language needs the egui fork of craft-libs (bidi
+/// text) and a font for its script (`theme::install_fonts`).
+const NOT_OFFERED: &[&str] = &[];
 
 static I18N: LazyLock<I18n> = LazyLock::new(|| {
     let offered: Vec<&str> = CATALOGS
@@ -111,6 +108,12 @@ pub fn language() -> Lang {
         return selected.unwrap_or(Lang::EN);
     }
     selected.unwrap_or_else(|| I18N.system_lang())
+}
+
+/// True when the language of the UI runs right to left (Arabic). The UI
+/// then mirrors its layout.
+pub fn is_rtl() -> bool {
+    craft_i18n::direction(I18N.code(language())).is_rtl()
 }
 
 /// The language of the system, for the Settings page.

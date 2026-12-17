@@ -190,8 +190,10 @@ DriveCraft shows its text in the language of the system. For a language that is 
 <tr><td align=center>🇬🇧<br />English</td><td align=center>🇨🇿<br />Čeština</td><td align=center>🇩🇰<br />Dansk</td><td align=center>🇩🇪<br />Deutsch</td><td align=center>🇪🇸<br />Español</td></tr>
 <tr><td align=center>🇫🇷<br />Français</td><td align=center>🇮🇹<br />Italiano</td><td align=center>🇳🇱<br />Nederlands</td><td align=center>🇳🇴<br />Norsk</td><td align=center>🇵🇱<br />Polski</td></tr>
 <tr><td align=center>🇧🇷<br />Português</td><td align=center>🇫🇮<br />Suomi</td><td align=center>🇸🇪<br />Svenska</td><td align=center>🇻🇳<br />Tiếng Việt</td><td align=center>🇹🇷<br />Türkçe</td></tr>
-<tr><td align=center>🇺🇦<br />Українська</td></tr>
+<tr><td align=center>🇺🇦<br />Українська</td><td align=center>🇸🇦<br />العربية</td></tr>
 </table>
+
+In Arabic, the interface runs from right to left: the sidebar is on the right, and each row starts at the right.
 
 To add a language or to correct a translation, see [Translate DriveCraft](#translate-drivecraft).
 

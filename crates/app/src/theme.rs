@@ -122,6 +122,10 @@ impl Tokens {
 const INTER_REGULAR: &[u8] = include_bytes!("../assets/fonts/Inter-Regular.ttf");
 const INTER_MEDIUM: &[u8] = include_bytes!("../assets/fonts/Inter-Medium.ttf");
 const INTER_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/Inter-SemiBold.ttf");
+// Arabic letters: Inter has none, so they come from the next font of the chain.
+const ARABIC_REGULAR: &[u8] = include_bytes!("../assets/fonts/NotoSansArabic-Regular.ttf");
+const ARABIC_MEDIUM: &[u8] = include_bytes!("../assets/fonts/NotoSansArabic-Medium.ttf");
+const ARABIC_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/NotoSansArabic-SemiBold.ttf");
 const LUCIDE: &[u8] = include_bytes!("../assets/icons/lucide.ttf");
 
 pub fn medium(size: f32) -> FontId {
@@ -154,6 +158,9 @@ fn install_fonts(ctx: &egui::Context) {
         ("Inter", INTER_REGULAR),
         ("Inter-Medium", INTER_MEDIUM),
         ("Inter-SemiBold", INTER_SEMIBOLD),
+        ("Arabic", ARABIC_REGULAR),
+        ("Arabic-Medium", ARABIC_MEDIUM),
+        ("Arabic-SemiBold", ARABIC_SEMIBOLD),
         ("lucide", LUCIDE),
     ] {
         fonts
@@ -162,10 +169,14 @@ fn install_fonts(ctx: &egui::Context) {
     }
     let proportional = fonts.families.entry(FontFamily::Proportional).or_default();
     proportional.insert(0, "Inter".into());
-    proportional.insert(1, "lucide".into());
+    proportional.insert(1, "Arabic".into());
+    proportional.insert(2, "lucide".into());
     let fallback = proportional.clone();
-    for (family, first) in [("medium", "Inter-Medium"), ("semibold", "Inter-SemiBold")] {
-        let mut chain = vec![first.to_string()];
+    for (family, first, arabic) in [
+        ("medium", "Inter-Medium", "Arabic-Medium"),
+        ("semibold", "Inter-SemiBold", "Arabic-SemiBold"),
+    ] {
+        let mut chain = vec![first.to_string(), arabic.to_string()];
         chain.extend(fallback.iter().cloned());
         fonts
             .families

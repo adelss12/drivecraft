@@ -51,6 +51,7 @@ copy_licenses() {
     cp LICENSE-MIT LICENSE-APACHE ATTRIBUTION.md "$1/"
     cp licenses/rclone.txt "$1/rclone-LICENSE.txt"
     cp crates/app/assets/fonts/OFL-Inter.txt "$1/Inter-OFL.txt"
+    cp crates/app/assets/fonts/OFL-NotoSansArabic.txt "$1/NotoSansArabic-OFL.txt"
     cp crates/app/assets/icons/LICENSE-lucide.txt "$1/Lucide-LICENSE.txt"
 }
 

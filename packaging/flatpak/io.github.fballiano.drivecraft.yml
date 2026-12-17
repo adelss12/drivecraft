@@ -44,6 +44,7 @@ modules:
       - install -Dm644 LICENSE-MIT LICENSE-APACHE ATTRIBUTION.md -t /app/share/licenses/io.github.fballiano.drivecraft
       - install -Dm644 licenses/rclone.txt /app/share/licenses/io.github.fballiano.drivecraft/rclone-LICENSE.txt
       - install -Dm644 crates/app/assets/fonts/OFL-Inter.txt /app/share/licenses/io.github.fballiano.drivecraft/Inter-OFL.txt
+      - install -Dm644 crates/app/assets/fonts/OFL-NotoSansArabic.txt /app/share/licenses/io.github.fballiano.drivecraft/NotoSansArabic-OFL.txt
       - install -Dm644 crates/app/assets/icons/LICENSE-lucide.txt /app/share/licenses/io.github.fballiano.drivecraft/Lucide-LICENSE.txt
     sources:
       # scripts/flatpak.sh flathub replaces this source with the release tag.

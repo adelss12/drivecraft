@@ -7,6 +7,7 @@ use eframe::egui::{
 
 use eframe::egui::text::{LayoutJob, TextFormat};
 
+use crate::bidi::{self, Edges};
 use crate::theme::{RADIUS, RADIUS_LG, Tokens, icon_font, medium, regular, semibold};
 
 /// Text that can contain Lucide icons. Icon characters (Unicode private use
@@ -168,16 +169,18 @@ pub fn nav_item(ui: &mut Ui, icon: &str, label: &str, selected: bool) -> Respons
     } else {
         (t.icon, t.text_dim)
     };
+    let e = Edges::new(ui, rect);
+    let y = rect.center().y;
     p.text(
-        rect.left_center() + vec2(14.0, 0.0),
-        Align2::LEFT_CENTER,
+        pos2(e.start(14.0), y),
+        e.start_anchor(),
         icon,
         icon_font(16.0),
         icon_color,
     );
     p.text(
-        rect.left_center() + vec2(42.0, 0.0),
-        Align2::LEFT_CENTER,
+        pos2(e.start(42.0), y),
+        e.start_anchor(),
         label,
         medium(13.5),
         text_color,
@@ -214,7 +217,9 @@ pub fn toggle_at(
     }
     let p = ui.painter();
     p.rect_filled(rect, CornerRadius::same(10), bg);
-    let x = egui::lerp((rect.left() + 10.0)..=(rect.right() - 10.0), how_on);
+    // Off at the start edge, on at the end edge.
+    let e = Edges::new(ui, rect);
+    let x = egui::lerp(e.start(10.0)..=e.end(10.0), how_on);
     p.circle_filled(pos2(x, rect.center().y), 8.0, Color32::WHITE);
     if enabled {
         resp.on_hover_cursor(CursorIcon::PointingHand)
@@ -281,8 +286,9 @@ pub fn choice(ui: &mut Ui, selected: bool, title: &str, description: &str) -> Re
         Stroke::new(1.0, border),
         egui::StrokeKind::Inside,
     );
+    let e = Edges::new(ui, rect);
     let dot = pos2(
-        rect.left() + 22.0,
+        e.start(22.0),
         rect.top() + 14.0 + title_galley.size().y / 2.0,
     );
     p.circle_stroke(
@@ -293,11 +299,13 @@ pub fn choice(ui: &mut Ui, selected: bool, title: &str, description: &str) -> Re
     if selected {
         p.circle_filled(dot, 4.0, t.accent);
     }
-    let left = rect.left() + 44.0;
+    let start = e.start(44.0);
     let title_height = title_galley.size().y;
-    p.galley(pos2(left, rect.top() + 14.0), title_galley, t.text);
+    let title_x = e.left_of(start, title_galley.size().x);
+    let desc_x = e.left_of(start, desc_galley.size().x);
+    p.galley(pos2(title_x, rect.top() + 14.0), title_galley, t.text);
     p.galley(
-        pos2(left, rect.top() + 14.0 + title_height + 3.0),
+        pos2(desc_x, rect.top() + 14.0 + title_height + 3.0),
         desc_galley,
         t.text_dim,
     );
@@ -340,7 +348,8 @@ pub fn provider_button(ui: &mut Ui, width: f32, label: &str) -> Response {
         Stroke::new(1.0, border),
         egui::StrokeKind::Inside,
     );
-    let icon_center = pos2(rect.left() + 26.0, rect.center().y);
+    let e = Edges::new(ui, rect);
+    let icon_center = pos2(e.start(26.0), rect.center().y);
     p.circle_filled(icon_center, 14.0, t.accent_soft);
     p.text(
         icon_center,
@@ -350,8 +359,8 @@ pub fn provider_button(ui: &mut Ui, width: f32, label: &str) -> Response {
         t.accent,
     );
     p.with_clip_rect(rect.shrink(4.0)).text(
-        pos2(rect.left() + 50.0, rect.center().y),
-        Align2::LEFT_CENTER,
+        pos2(e.start(50.0), rect.center().y),
+        e.start_anchor(),
         label,
         medium(14.0),
         t.text,
@@ -386,12 +395,13 @@ pub fn account_item(
     } else {
         rect.center().y
     };
-    p.circle_filled(pos2(rect.left() + 21.0, line), 4.0, dot);
+    let e = Edges::new(ui, rect);
+    p.circle_filled(pos2(e.start(21.0), line), 4.0, dot);
     let text_color = if selected { t.accent_text } else { t.text };
-    let left = rect.left() + 42.0;
+    let start = e.start(42.0);
     p.with_clip_rect(rect.shrink(4.0)).text(
-        pos2(left, line),
-        Align2::LEFT_CENTER,
+        pos2(start, line),
+        e.start_anchor(),
         name,
         medium(13.5),
         text_color,
@@ -409,9 +419,19 @@ pub fn account_item(
             regular(11.0),
             t.text_faint,
         );
-        let label_x = rect.right() - 12.0 - label.size().x;
+        // The bar runs from the name to the label at the end edge.
+        let label_w = label.size().x;
+        let label_x = e.left_of_end(e.end(12.0), label_w);
         p.galley(pos2(label_x, y - label.size().y / 2.0), label, t.text_faint);
-        let bar = Rect::from_min_max(pos2(left, y - 2.0), pos2(label_x - 8.0, y + 2.0));
+        let bar_end = if e.rtl() {
+            label_x + label_w + 8.0
+        } else {
+            label_x - 8.0
+        };
+        let bar = Rect::from_x_y_ranges(
+            start.min(bar_end)..=start.max(bar_end),
+            (y - 2.0)..=(y + 2.0),
+        );
         if bar.width() > 8.0 {
             p.rect_filled(
                 bar,
@@ -423,7 +443,7 @@ pub fn account_item(
             } else {
                 0.0
             };
-            let fill = Rect::from_min_size(bar.min, vec2(bar.width() * f, bar.height()));
+            let fill = Edges::new(ui, bar).start_part(bar.width() * f);
             p.rect_filled(fill, CornerRadius::same(2), t.accent);
         }
     }
@@ -439,20 +459,18 @@ pub fn progress(ui: &mut Ui, fraction: Option<f32>) {
         CornerRadius::same(3),
         if t.dark { t.field_border } else { t.pressed },
     );
+    // The bar fills from the start edge, and the moving bar runs toward the end.
+    let e = Edges::new(ui, rect);
     let fill = match fraction {
-        Some(f) => Rect::from_min_size(
-            rect.min,
-            vec2(rect.width() * f.clamp(0.0, 1.0), rect.height()),
-        ),
+        Some(f) => e.start_part(rect.width() * f.clamp(0.0, 1.0)),
         None => {
             let time = ui.input(|i| i.time) as f32;
             let w = rect.width() * 0.3;
-            let x = rect.left() - w + (time * 0.6).fract() * (rect.width() + w);
+            let d = -w + (time * 0.6).fract() * (rect.width() + w);
             ui.ctx().request_repaint();
-            Rect::from_min_max(
-                pos2(x.max(rect.left()), rect.top()),
-                pos2((x + w).min(rect.right()), rect.bottom()),
-            )
+            let a = e.start(d.max(0.0));
+            let b = e.start((d + w).min(rect.width()));
+            e.span(a, b)
         }
     };
     if fill.width() > 0.0 {
@@ -485,12 +503,13 @@ pub fn segmented_width(ui: &Ui, labels: &[&str]) -> f32 {
         + 6.0
 }
 
-/// A small segmented control that ends at `right` on the center line `y`,
-/// for a row of a list. All parts are off when `enabled` is false. Returns
-/// the index of the part that the user clicked.
+/// A small segmented control that ends at `end` (an x at the end edge of a
+/// row) on the center line `y`, for a row of a list. The first part is at the
+/// start side. All parts are off when `enabled` is false. Returns the index
+/// of the part that the user clicked.
 pub fn segmented_at(
     ui: &mut Ui,
-    right: f32,
+    end: f32,
     y: f32,
     id: Id,
     items: &[Segment],
@@ -500,7 +519,9 @@ pub fn segmented_at(
     let t = Tokens::of(ui);
     let labels: Vec<&str> = items.iter().map(|s| s.label).collect();
     let width = segmented_width(ui, &labels);
-    let outer = Rect::from_min_max(pos2(right - width, y - 14.0), pos2(right, y + 14.0));
+    let rtl = bidi::rtl(ui);
+    let left = if rtl { end } else { end - width };
+    let outer = Rect::from_min_max(pos2(left, y - 14.0), pos2(left + width, y + 14.0));
     let fade = |c: Color32| if enabled { c } else { c.gamma_multiply(0.5) };
     ui.painter()
         .rect_filled(outer, CornerRadius::same(RADIUS), fade(t.field));
@@ -511,7 +532,12 @@ pub fn segmented_at(
         egui::StrokeKind::Inside,
     );
     let mut clicked = None;
-    let mut x = outer.left() + 3.0;
+    // The edge where the next part starts.
+    let mut x = if rtl {
+        outer.right() - 3.0
+    } else {
+        outer.left() + 3.0
+    };
     for (i, item) in items.iter().enumerate() {
         let on = i == selected;
         let active = enabled && item.enabled;
@@ -525,8 +551,13 @@ pub fn segmented_at(
         let galley = ui
             .painter()
             .layout_no_wrap(item.label.to_string(), medium(12.0), fade(color));
-        let rect = Rect::from_min_size(pos2(x, y - 11.0), vec2(galley.size().x + 20.0, 22.0));
-        x = rect.right() + 2.0;
+        let w = galley.size().x + 20.0;
+        let rect = Rect::from_min_size(pos2(if rtl { x - w } else { x }, y - 11.0), vec2(w, 22.0));
+        x = if rtl {
+            rect.left() - 2.0
+        } else {
+            rect.right() + 2.0
+        };
         let sense = if active && !on {
             Sense::click()
         } else {
@@ -583,55 +614,53 @@ pub fn segmented(ui: &mut Ui, items: &[(&str, &str)], selected: usize) -> Option
     let gap = 2.0;
     let inner: f32 =
         galleys.iter().map(|g| g.size().x + 24.0).sum::<f32>() + gap * (items.len() - 1) as f32;
-    // A fixed-size, left-to-right area, also inside a right-to-left row.
+    // A fixed-size area that runs from the start edge, also inside a row
+    // that runs toward the start (actions at the end of a row).
     let size = vec2(inner + 8.0, 36.0);
-    ui.allocate_ui_with_layout(
-        size,
-        egui::Layout::left_to_right(egui::Align::Center),
-        |ui| {
-            Frame::new()
-                .fill(t.field)
-                .stroke(Stroke::new(1.0, t.field_border))
-                .corner_radius(CornerRadius::same(RADIUS))
-                .inner_margin(Margin::same(3))
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.x = gap;
-                    {
-                        for (i, ((_, label), galley)) in items.iter().zip(galleys).enumerate() {
-                            let on = i == selected;
-                            let color = if on { t.text } else { t.text_dim };
-                            let size = vec2(galley.size().x + 24.0, 28.0);
-                            let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-                            resp.widget_info(|| {
-                                egui::WidgetInfo::selected(egui::Role::Button, true, on, *label)
-                            });
-                            let bg = if on {
-                                t.card
-                            } else if resp.hovered() {
-                                t.hover
-                            } else {
-                                Color32::TRANSPARENT
-                            };
-                            ui.painter()
-                                .rect_filled(rect, CornerRadius::same(RADIUS - 2), bg);
-                            if on {
-                                ui.painter().rect_stroke(
-                                    rect,
-                                    CornerRadius::same(RADIUS - 2),
-                                    Stroke::new(1.0, t.card_border),
-                                    egui::StrokeKind::Inside,
-                                );
-                            }
-                            let pos = rect.center() - galley.size() / 2.0;
-                            ui.painter().galley(pos, galley, color);
-                            if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                                clicked = Some(i);
-                            }
+    let layout = bidi::start_layout(ui, egui::Align::Center);
+    ui.allocate_ui_with_layout(size, layout, |ui| {
+        Frame::new()
+            .fill(t.field)
+            .stroke(Stroke::new(1.0, t.field_border))
+            .corner_radius(CornerRadius::same(RADIUS))
+            .inner_margin(Margin::same(3))
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                {
+                    for (i, ((_, label), galley)) in items.iter().zip(galleys).enumerate() {
+                        let on = i == selected;
+                        let color = if on { t.text } else { t.text_dim };
+                        let size = vec2(galley.size().x + 24.0, 28.0);
+                        let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+                        resp.widget_info(|| {
+                            egui::WidgetInfo::selected(egui::Role::Button, true, on, *label)
+                        });
+                        let bg = if on {
+                            t.card
+                        } else if resp.hovered() {
+                            t.hover
+                        } else {
+                            Color32::TRANSPARENT
+                        };
+                        ui.painter()
+                            .rect_filled(rect, CornerRadius::same(RADIUS - 2), bg);
+                        if on {
+                            ui.painter().rect_stroke(
+                                rect,
+                                CornerRadius::same(RADIUS - 2),
+                                Stroke::new(1.0, t.card_border),
+                                egui::StrokeKind::Inside,
+                            );
+                        }
+                        let pos = rect.center() - galley.size() / 2.0;
+                        ui.painter().galley(pos, galley, color);
+                        if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                            clicked = Some(i);
                         }
                     }
-                });
-        },
-    );
+                }
+            });
+    });
     clicked
 }
 
@@ -673,26 +702,28 @@ pub fn text_and_actions<R>(
     const GAP: f32 = 16.0;
     let id = ui.auto_id_with("actions-width");
     let reserved: f32 = ui.ctx().data(|d| d.get_temp(id)).unwrap_or(0.0);
-    let right = ui.available_rect_before_wrap().right();
+    let avail = ui.available_rect_before_wrap();
     let width = (ui.available_width() - reserved - GAP).max(80.0);
-    let text = ui.allocate_ui_with_layout(
-        vec2(width, 0.0),
-        egui::Layout::top_down(egui::Align::Min),
-        |ui| {
-            ui.set_width(width);
-            text(ui)
-        },
-    );
+    let column = bidi::column_layout(ui);
+    let text = ui.allocate_ui_with_layout(vec2(width, 0.0), column, |ui| {
+        ui.set_width(width);
+        text(ui)
+    });
     let text_rect = text.response.rect;
-    let area = egui::Rect::from_min_max(
-        pos2(text_rect.right() + GAP, text_rect.top()),
-        pos2(right, text_rect.bottom()),
-    );
-    let mut child = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(area)
-            .layout(egui::Layout::right_to_left(align)),
-    );
+    // The actions take the rest of the row, after the end of the text.
+    let area = if bidi::rtl(ui) {
+        egui::Rect::from_min_max(
+            pos2(avail.left(), text_rect.top()),
+            pos2(text_rect.left() - GAP, text_rect.bottom()),
+        )
+    } else {
+        egui::Rect::from_min_max(
+            pos2(text_rect.right() + GAP, text_rect.top()),
+            pos2(avail.right(), text_rect.bottom()),
+        )
+    };
+    let layout = bidi::end_layout(ui, align);
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area).layout(layout));
     actions(&mut child, text.inner);
     let used = child.min_rect();
     // The actions can be taller than the text: keep the next widget below.
@@ -707,7 +738,7 @@ pub fn text_and_actions<R>(
 /// Returns the id of the title label, so that controls can name themselves with it.
 pub fn setting_label(ui: &mut Ui, title: &str, description: &str) -> Id {
     let t = Tokens::of(ui);
-    ui.vertical(|ui| {
+    bidi::column(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
         let id = ui
             .label(RichText::new(title).font(medium(13.0)).color(t.text))

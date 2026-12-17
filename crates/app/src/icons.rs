@@ -4,6 +4,7 @@
 
 pub const ACTIVITY: &str = "\u{e038}";
 pub const CHEVRON_DOWN: &str = "\u{e06d}";
+pub const CHEVRON_LEFT: &str = "\u{e06e}";
 pub const CHEVRON_RIGHT: &str = "\u{e06f}";
 pub const CIRCLE_CHECK: &str = "\u{e226}";
 pub const CIRCLE_USER: &str = "\u{e461}";

@@ -310,7 +310,18 @@ fn a_language_that_is_not_offered_never_shows() {
         assert_eq!(I18N.match_tag(code), None, "{code}");
         assert!(languages().iter().all(|(c, _)| c != code), "{code}");
     }
-    assert_eq!(I18N.match_tag("ar-SA"), None);
+}
+
+#[test]
+fn arabic_is_offered_and_runs_right_to_left() {
+    let code = |tag: &str| I18N.match_tag(tag).map(|l| I18N.code(l).to_string());
+    assert_eq!(code("ar-SA").as_deref(), Some("ar"));
+    assert!(languages().iter().any(|(c, _)| c == "ar"));
+    set_thread_language(Some("ar"));
+    assert!(is_rtl());
+    set_thread_language(Some("it"));
+    assert!(!is_rtl());
+    set_thread_language(None);
 }
 
 #[test]

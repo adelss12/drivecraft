@@ -17,6 +17,7 @@ use eframe::egui::{
     RichText, ScrollArea, Sense, Stroke, Ui, pos2, vec2,
 };
 
+use crate::bidi;
 use crate::theme::{RADIUS, RADIUS_LG, Tokens, icon_font, medium, regular, semibold};
 use crate::widgets::{self, card, card_title, list_card, page_header, primary, secondary};
 use crate::{
@@ -28,7 +29,7 @@ use crate::{
 
 pub fn main_layout(app: &mut App, ui: &mut Ui) {
     let tk = Tokens::of(ui);
-    egui::Panel::left("sidebar")
+    bidi::sidebar("sidebar", ui)
         .exact_size(232.0)
         .resizable(false)
         .show_separator_line(false)
@@ -38,7 +39,7 @@ pub fn main_layout(app: &mut App, ui: &mut Ui) {
             top: 18,
             bottom: 16,
         }))
-        .show(ui, |ui| sidebar(app, ui));
+        .show(ui, |ui| bidi::page(ui, |ui| sidebar(app, ui)));
     egui::CentralPanel::default()
         .frame(Frame::new().fill(tk.chrome).inner_margin(Margin {
             left: 32,
@@ -46,15 +47,17 @@ pub fn main_layout(app: &mut App, ui: &mut Ui) {
             top: 26,
             bottom: 20,
         }))
-        .show(ui, |ui| match app.page.clone() {
-            Page::Overview => overview(app, ui),
-            Page::Activity => activity(app, ui),
-            Page::Settings => settings(app, ui),
-            Page::Account(id) => match app.account(&id).cloned() {
-                Some(account) => account_page(app, ui, &account),
-                None => overview(app, ui),
-            },
-            Page::AddAccount => add_account(app, ui),
+        .show(ui, |ui| {
+            bidi::page(ui, |ui| match app.page.clone() {
+                Page::Overview => overview(app, ui),
+                Page::Activity => activity(app, ui),
+                Page::Settings => settings(app, ui),
+                Page::Account(id) => match app.account(&id).cloned() {
+                    Some(account) => account_page(app, ui, &account),
+                    None => overview(app, ui),
+                },
+                Page::AddAccount => add_account(app, ui),
+            })
         });
 }
 
@@ -225,7 +228,7 @@ fn overview(app: &mut App, ui: &mut Ui) {
                         .font(semibold(14.0))
                         .color(tk.text),
                 );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.with_layout(bidi::end_layout(ui, Align::Center), |ui| {
                     if widgets::link(ui, t("View all")).clicked() {
                         app.page = Page::Activity;
                     }
@@ -504,7 +507,7 @@ fn accounts_card(app: &mut App, ui: &mut Ui, accounts: &[Account]) {
                         ui.painter()
                             .circle_filled(rect.center(), 4.0, status_color(tk, &status));
                         ui.add_space(4.0);
-                        ui.vertical(|ui| {
+                        bidi::column(ui, |ui| {
                             ui.spacing_mut().item_spacing.y = 2.0;
                             ui.label(
                                 RichText::new(format!(
@@ -775,7 +778,7 @@ fn conflicts_card(app: &mut App, ui: &mut Ui, account: &Account) {
             ui.horizontal_top(|ui| {
                 widgets::icon_circle(ui, icons::TRIANGLE_ALERT, 40.0, tk.warning, tk.warning_soft);
                 ui.add_space(6.0);
-                ui.vertical(|ui| {
+                bidi::column(ui, |ui| {
                     widgets::text_and_actions(
                         ui,
                         Align::Center,
@@ -877,51 +880,53 @@ fn conflicts_dialog(app: &mut App, ui: &mut Ui, account: &Account) {
     let modal = egui::Modal::new(Id::unique("conflicts"))
         .frame(frame)
         .show(ui.ctx(), |ui| {
-            ui.set_width(620.0);
-            ui.spacing_mut().item_spacing.y = 8.0;
-            ui.label(
-                RichText::new(t("Choose the version to keep"))
-                    .font(semibold(18.0))
-                    .color(tk.text),
-            );
-            ui.label(
-                RichText::new(tf(
-                    "These files changed on this computer and in {provider} between two \
+            bidi::page(ui, |ui| {
+                ui.set_width(620.0);
+                ui.spacing_mut().item_spacing.y = 8.0;
+                ui.label(
+                    RichText::new(t("Choose the version to keep"))
+                        .font(semibold(18.0))
+                        .color(tk.text),
+                );
+                ui.label(
+                    RichText::new(tf(
+                        "These files changed on this computer and in {provider} between two \
                      syncs. DriveCraft moves the other versions to the Trash, and the next \
                      sync deletes them online.",
-                    &[("provider", provider)],
-                ))
-                .font(regular(13.0))
-                .color(tk.text_dim),
-            );
-            ui.add_space(4.0);
-            let max = (ui.ctx().content_rect().height() - 260.0).max(160.0);
-            ScrollArea::vertical()
-                .max_height(max)
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    for (i, c) in account.conflicts.iter().enumerate() {
-                        if i > 0 {
-                            widgets::separator(ui);
-                        }
-                        conflict_entry(ui, tk, account, c, provider, busy, &mut answer);
-                    }
-                });
-            if busy {
-                ui.label(
-                    RichText::new(t(
-                        "This account syncs now. Wait until the sync is complete.",
+                        &[("provider", provider)],
                     ))
-                    .font(regular(12.5))
+                    .font(regular(13.0))
                     .color(tk.text_dim),
                 );
-            }
-            ui.add_space(6.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if secondary(ui, true, t("Close")).clicked() {
-                    close = true;
+                ui.add_space(4.0);
+                let max = (ui.ctx().content_rect().height() - 260.0).max(160.0);
+                ScrollArea::vertical()
+                    .max_height(max)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        for (i, c) in account.conflicts.iter().enumerate() {
+                            if i > 0 {
+                                widgets::separator(ui);
+                            }
+                            conflict_entry(ui, tk, account, c, provider, busy, &mut answer);
+                        }
+                    });
+                if busy {
+                    ui.label(
+                        RichText::new(t(
+                            "This account syncs now. Wait until the sync is complete.",
+                        ))
+                        .font(regular(12.5))
+                        .color(tk.text_dim),
+                    );
                 }
-            });
+                ui.add_space(6.0);
+                ui.with_layout(bidi::end_layout(ui, Align::Center), |ui| {
+                    if secondary(ui, true, t("Close")).clicked() {
+                        close = true;
+                    }
+                });
+            })
         });
     match answer {
         Some(ConflictAnswer::Open(path)) => crate::open_in_file_manager(&path),
@@ -1021,9 +1026,12 @@ fn conflict_entry(
                         );
                         ui.add(
                             egui::Label::new(
-                                RichText::new(format!("{file} · {}", details.join(" · ")))
-                                    .font(regular(12.0))
-                                    .color(tk.text_dim),
+                                RichText::new(bidi::line(
+                                    ui,
+                                    format!("{file} · {}", details.join(" · ")),
+                                ))
+                                .font(regular(12.0))
+                                .color(tk.text_dim),
                             )
                             .truncate(),
                         );
@@ -1149,13 +1157,13 @@ fn activity_row(ui: &mut Ui, entry: &Entry, names: &HashMap<String, String>) {
     ui.horizontal(|ui| {
         ui.set_min_height(if two_lines { 40.0 } else { 28.0 });
         ui.label(RichText::new(icon).font(icon_font(15.0)).color(color));
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.with_layout(bidi::end_layout(ui, Align::Center), |ui| {
             ui.label(
                 RichText::new(&entry.time)
                     .font(regular(12.0))
                     .color(tk.text_faint),
             );
-            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            ui.with_layout(bidi::start_layout(ui, Align::Center), |ui| {
                 let second = match (&entry.folder, &account) {
                     (Some(folder), account) => Some(place(action, account.as_deref(), folder)),
                     (None, Some(a)) => Some(a.clone()),
@@ -1174,7 +1182,7 @@ fn activity_row(ui: &mut Ui, entry: &Entry, names: &HashMap<String, String>) {
                     );
                     return;
                 };
-                ui.vertical(|ui| {
+                bidi::column(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 1.0;
                     ui.add(
                         egui::Label::new(RichText::new(&entry.text).font(font).color(tk.text))
@@ -1276,7 +1284,7 @@ fn transfer_row(ui: &mut Ui, tr: &Transfer) {
             ui.horizontal(|ui| {
                 ui.set_min_height(40.0);
                 ui.label(RichText::new(icon).font(icon_font(15.0)).color(tk.accent));
-                ui.vertical(|ui| {
+                bidi::column(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 1.0;
                     ui.add(
                         egui::Label::new(RichText::new(name).font(medium(13.0)).color(tk.text))
@@ -1328,17 +1336,24 @@ fn settings(app: &mut App, ui: &mut Ui) {
                 t("Sync every"),
                 t("How often DriveCraft checks each account for changes."),
                 |ui, label| {
-                    ui.add(
-                        egui::DragValue::new(&mut app.form_interval)
-                            .range(1..=1440)
-                            .suffix(format!(" {}", t("min"))),
-                    )
-                    .labelled_by(label);
+                    // DragValue puts its parts from left to right, so in a
+                    // right-to-left language the unit goes before the number
+                    // (on its left).
+                    let value = egui::DragValue::new(&mut app.form_interval).range(1..=1440);
+                    let value = if bidi::rtl(ui) {
+                        // A gap in place of the space: a right-to-left part
+                        // drops a space at its edge.
+                        let gap = egui::Atom::paint(vec2(4.0, 0.0), |_, _| {});
+                        value.prefix((t("min"), gap))
+                    } else {
+                        value.suffix(format!(" {}", t("min")))
+                    };
+                    ui.add(value).labelled_by(label);
                 },
             );
             if app.form_interval != s.sync_interval_minutes {
                 ui.add_space(8.0);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.with_layout(bidi::end_layout(ui, Align::Center), |ui| {
                     if primary(ui, true, t("Apply")).clicked() {
                         let mut prefs = Prefs::from_settings(&s);
                         prefs.sync_interval_minutes = app.form_interval;
@@ -1937,86 +1952,88 @@ fn sign_out_dialog(app: &mut App, ui: &mut Ui, account: &Account) {
     let modal = egui::Modal::new(Id::unique("sign-out"))
         .frame(frame)
         .show(ui.ctx(), |ui| {
-            ui.set_width(460.0);
-            ui.spacing_mut().item_spacing.y = 8.0;
-            ui.label(
-                RichText::new(tf("Sign out of {name}?", &[("name", &account.name)]))
-                    .font(semibold(18.0))
-                    .color(tk.text),
-            );
-            ui.label(
-                RichText::new(tf(
-                    "DriveCraft stops syncing this account. Your files stay in {provider}.",
-                    &[("provider", provider)],
-                ))
-                .font(regular(13.0))
-                .color(tk.text_dim),
-            );
-            ui.add_space(6.0);
-            if widgets::choice(
-                ui,
-                !choice,
-                t("Keep the folder on this computer"),
-                &tf(
-                    "{folder} and its files stay as they are. They do not sync any more.",
-                    &[("folder", &short_path(&account.local_dir))],
-                ),
-            )
-            .clicked()
-            {
-                choice = false;
-            }
-            if widgets::choice(
-                ui,
-                choice,
-                t("Move the folder to the Trash"),
-                t(
-                    "DriveCraft syncs one last time, then moves the folder to the Trash. \
-                   If the sync fails, the account and the folder stay.",
-                ),
-            )
-            .clicked()
-            {
-                choice = true;
-            }
-            if choice && !local.is_empty() {
-                ui.add_space(2.0);
-                Frame::new()
-                    .fill(tk.warning_soft)
-                    .corner_radius(CornerRadius::same(RADIUS))
-                    .inner_margin(Margin::same(12))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.label(
-                            RichText::new(tf(
-                                "These folders are only on this computer. They go to the \
-                                 Trash too: {folders}.",
-                                &[("folders", &local.join(", "))],
-                            ))
-                            .font(regular(12.5))
-                            .color(tk.text),
-                        );
-                    });
-            }
-            if busy && !choice {
+            bidi::page(ui, |ui| {
+                ui.set_width(460.0);
+                ui.spacing_mut().item_spacing.y = 8.0;
                 ui.label(
-                    RichText::new(t(
-                        "This account syncs now. Wait until the sync is complete.",
+                    RichText::new(tf("Sign out of {name}?", &[("name", &account.name)]))
+                        .font(semibold(18.0))
+                        .color(tk.text),
+                );
+                ui.label(
+                    RichText::new(tf(
+                        "DriveCraft stops syncing this account. Your files stay in {provider}.",
+                        &[("provider", provider)],
                     ))
-                    .font(regular(12.5))
+                    .font(regular(13.0))
                     .color(tk.text_dim),
                 );
-            }
-            ui.add_space(10.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let label = format!("{}  {}", icons::LOG_OUT, t("Sign out"));
-                if widgets::danger(ui, !(busy && !choice), &label).clicked() {
-                    confirm = true;
+                ui.add_space(6.0);
+                if widgets::choice(
+                    ui,
+                    !choice,
+                    t("Keep the folder on this computer"),
+                    &tf(
+                        "{folder} and its files stay as they are. They do not sync any more.",
+                        &[("folder", &short_path(&account.local_dir))],
+                    ),
+                )
+                .clicked()
+                {
+                    choice = false;
                 }
-                if secondary(ui, true, t("Cancel")).clicked() {
-                    cancel = true;
+                if widgets::choice(
+                    ui,
+                    choice,
+                    t("Move the folder to the Trash"),
+                    t(
+                        "DriveCraft syncs one last time, then moves the folder to the Trash. \
+                   If the sync fails, the account and the folder stay.",
+                    ),
+                )
+                .clicked()
+                {
+                    choice = true;
                 }
-            });
+                if choice && !local.is_empty() {
+                    ui.add_space(2.0);
+                    Frame::new()
+                        .fill(tk.warning_soft)
+                        .corner_radius(CornerRadius::same(RADIUS))
+                        .inner_margin(Margin::same(12))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(
+                                RichText::new(tf(
+                                    "These folders are only on this computer. They go to the \
+                                 Trash too: {folders}.",
+                                    &[("folders", &local.join(", "))],
+                                ))
+                                .font(regular(12.5))
+                                .color(tk.text),
+                            );
+                        });
+                }
+                if busy && !choice {
+                    ui.label(
+                        RichText::new(t(
+                            "This account syncs now. Wait until the sync is complete.",
+                        ))
+                        .font(regular(12.5))
+                        .color(tk.text_dim),
+                    );
+                }
+                ui.add_space(10.0);
+                ui.with_layout(bidi::end_layout(ui, Align::Center), |ui| {
+                    let label = format!("{}  {}", icons::LOG_OUT, t("Sign out"));
+                    if widgets::danger(ui, !(busy && !choice), &label).clicked() {
+                        confirm = true;
+                    }
+                    if secondary(ui, true, t("Cancel")).clicked() {
+                        cancel = true;
+                    }
+                });
+            })
         });
     if confirm {
         app.engine.send(Command::RemoveAccount {
@@ -2165,17 +2182,19 @@ fn folder_row(
             .rect_filled(rect, CornerRadius::same(RADIUS), tk.hover);
     }
     let cy = rect.center().y;
-    let x0 = rect.left() + 12.0 + depth as f32 * 24.0;
+    // Distances from the start edge (the right edge in a right-to-left language).
+    let e = bidi::Edges::new(ui, rect);
+    let x0 = 12.0 + depth as f32 * 24.0;
+    let chevron = if open {
+        icons::CHEVRON_DOWN
+    } else {
+        bidi::toward_end(ui)
+    };
     let p = ui.painter();
 
     if !leaf {
-        let chevron = if open {
-            icons::CHEVRON_DOWN
-        } else {
-            icons::CHEVRON_RIGHT
-        };
         p.text(
-            pos2(x0 + 8.0, cy),
+            pos2(e.start(x0 + 8.0), cy),
             Align2::CENTER_CENTER,
             chevron,
             icon_font(14.0),
@@ -2195,7 +2214,7 @@ fn folder_row(
         tk.icon
     };
     p.text(
-        pos2(x0 + 34.0, cy),
+        pos2(e.start(x0 + 34.0), cy),
         Align2::CENTER_CENTER,
         folder_icon,
         icon_font(17.0),
@@ -2257,7 +2276,7 @@ fn folder_row(
     let control_w = widgets::segmented_width(ui, &labels);
     let clicked = widgets::segmented_at(
         ui,
-        rect.right() - 12.0,
+        e.end(12.0),
         cy,
         id.with("state"),
         &items,
@@ -2265,14 +2284,12 @@ fn folder_row(
         inherited.is_none(),
     );
 
-    let name_rect = Rect::from_min_max(
-        pos2(x0 + 50.0, rect.top()),
-        pos2(rect.right() - 12.0 - control_w - 16.0, rect.bottom()),
-    );
+    let name_start = e.start(x0 + 50.0);
+    let name_rect = e.span(name_start, e.end(12.0 + control_w + 16.0));
     let name_y = if two_lines { cy - 9.0 } else { cy };
     ui.painter().with_clip_rect(name_rect).text(
-        pos2(name_rect.left(), name_y),
-        Align2::LEFT_CENTER,
+        pos2(name_start, name_y),
+        e.start_anchor(),
         name,
         medium(13.5),
         tk.text,
@@ -2280,8 +2297,8 @@ fn folder_row(
     let mut link_clicked = false;
     if let Some(status) = &status {
         ui.painter().with_clip_rect(name_rect).text(
-            pos2(name_rect.left(), cy + 10.0),
-            Align2::LEFT_CENTER,
+            pos2(name_start, cy + 10.0),
+            e.start_anchor(),
             status,
             medium(11.5),
             tk.warning,
@@ -2292,7 +2309,10 @@ fn folder_row(
             .painter()
             .layout_no_wrap(label.to_string(), medium(11.5), tk.accent_text);
         let link_rect = Rect::from_min_size(
-            pos2(name_rect.left(), cy + 10.0 - galley.size().y / 2.0),
+            pos2(
+                e.left_of(name_start, galley.size().x),
+                cy + 10.0 - galley.size().y / 2.0,
+            ),
             galley.size(),
         )
         .intersect(name_rect);
@@ -2382,7 +2402,7 @@ pub fn welcome(app: &mut App, ui: &mut Ui) {
                     .color(tk.text_dim),
                 );
                 ui.add_space(22.0);
-                ui.with_layout(Layout::top_down(Align::Min), |ui| sign_in(app, ui));
+                ui.with_layout(bidi::column_layout(ui), |ui| sign_in(app, ui));
                 ui.add_space(28.0);
                 official_app_steps(ui);
                 ui.add_space(18.0);
@@ -2705,7 +2725,7 @@ fn form_note(ui: &mut Ui, icon: &str, title: &str, text: &str) {
     ui.horizontal_top(|ui| {
         ui.label(RichText::new(icon).font(icon_font(16.0)).color(tk.accent));
         ui.add_space(4.0);
-        ui.vertical(|ui| {
+        bidi::column(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             ui.label(RichText::new(title).font(medium(13.0)).color(tk.text));
             ui.add(
@@ -3182,7 +3202,7 @@ fn outside_steps(ui: &mut Ui, steps: &[Step]) {
                         .color(tk.text),
                 ),
             );
-            ui.vertical(|ui| {
+            bidi::column(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 ui.add(
                     egui::Label::new(
@@ -3363,7 +3383,7 @@ fn provider_field(app: &mut App, ui: &mut Ui) {
 fn official_app_steps(ui: &mut Ui) {
     let tk = Tokens::of(ui);
     card(ui, |ui| {
-        ui.with_layout(Layout::top_down(Align::Min), |ui| {
+        ui.with_layout(bidi::column_layout(ui), |ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
             ui.label(
                 RichText::new(t("Do you use the official app of your cloud?"))

@@ -6,6 +6,7 @@
 
 mod art;
 mod autostart;
+mod bidi;
 #[cfg(target_os = "linux")]
 mod bundled;
 mod file_type;
@@ -1109,6 +1110,7 @@ impl App {
     }
 
     fn draw(&mut self, ui: &mut egui::Ui) {
+        bidi::apply(ui);
         if let Some(err) = self.fatal.clone() {
             pages::fatal(self, ui, &err);
         } else if self
@@ -2202,7 +2204,13 @@ mod preview {
     #[ignore = "writes PNG files; run on demand"]
     fn screenshots_languages() {
         let personal = || Page::Account("onedrive".into());
-        for (code, _) in i18n::languages() {
+        // `SCREENSHOT_LANGUAGES=ar,de` renders only these languages.
+        let only = std::env::var("SCREENSHOT_LANGUAGES").ok();
+        let wanted = |code: &str| {
+            only.as_deref()
+                .is_none_or(|o| o.split(',').any(|c| c == code))
+        };
+        for (code, _) in i18n::languages().into_iter().filter(|(c, _)| wanted(c)) {
             i18n::set_thread_language(Some(&code));
             let shoot = |name: &str, app: App, width: f32| {
                 let file = format!("{code}-{name}-{width}");
